@@ -38,12 +38,13 @@ function layoutAxis(count, hidden, sizeAt) {
 export function renderSheet(model, viewport, content, auxiliary, options = {}) {
   const { runStyle, fontStack } = options;
   if (typeof runStyle !== 'function' || typeof fontStack !== 'function') throw new TypeError('Sheet rendering requires the shared font/style helpers.');
-  const ROW_HEADER = 45, COLUMN_HEADER = 31;
+  const ROW_HEADER = 45, COLUMN_HEADER = 31, MAX_COLUMN_WIDTH = 2000;
+  const currentScale = () => parseFloat(getComputedStyle(content).zoom) || 1;
   const sheets = model.sheets?.length ? model.sheets : [{ name: '数据', rows: [] }];
   const formatted = model.format === 'xls';
   const measure = document.createElement('canvas').getContext('2d');
   const layouts = new Map();
-  let selected = 0, disposed = false, frame = 0, windowKey = '', selectedAddress = '';
+  let selected = 0, disposed = false, frame = 0, windowKey = '', selectedAddress = '', drag = null;
   content.style.padding = '0';
   const spacer = node('div', 'op-sheet-spacer');
   Object.assign(spacer.style, { position: 'relative', background: '#fff' });
@@ -53,7 +54,7 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
     const tabs = node('div', 'op-tabs'); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', '工作表');
     tabButtons = sheets.map((sheet, index) => {
       const tab = node('button', '', sheet.name); tab.type = 'button'; tab.setAttribute('role', 'tab');
-      tab.onclick = () => { selected = index; selectedAddress = ''; windowKey = ''; viewport.scrollTo(0, 0); draw(); };
+      tab.onclick = () => { cancelResize(); selected = index; selectedAddress = ''; windowKey = ''; viewport.scrollTo(0, 0); draw(); };
       tabs.append(tab); return tab;
     });
     auxiliary.append(tabs);
@@ -72,7 +73,7 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
     const columnAxis = layoutAxis(colCount, sheet.hiddenColumns, col => {
       const units = sheet.columnWidthUnits?.[col] ?? sheet.defaultColumnWidthUnits;
       const size = units !== undefined && sheet.defaultFont ? units / 256 * digit + 5 : sheet.columnWidths?.[col] ?? sheet.defaultColumnWidth ?? 105;
-      return Math.max(1, Math.min(2000, size));
+      return Math.max(1, Math.min(MAX_COLUMN_WIDTH, size));
     });
     const rowAxis = layoutAxis(rowCount, sheet.hiddenRows, row => {
       let height = sheet.rowHeights?.[row] ?? sheet.defaultRowHeight ?? (formatted ? 20 : 31);
@@ -92,6 +93,44 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
   function border(element, side, value) {
     if (value?.width > 0) element.style[`border${side[0].toUpperCase()}${side.slice(1)}`] = `${value.width}px ${value.style || 'solid'} ${value.color || '#000'}`;
   }
+  function dividerAt(event, startCol) {
+    const th = event.target.closest('th[scope="col"]');
+    if (!th) return -1;
+    const rect = th.getBoundingClientRect();
+    const fromLeft = event.clientX - rect.left, fromRight = rect.right - event.clientX;
+    if (Math.min(fromLeft, fromRight) > (event.pointerType === 'touch' ? 10 : 5)) return -1;
+    const col = startCol + th.cellIndex - 1;
+    return fromLeft < fromRight ? col - 1 : col;
+  }
+  function cancelResize() {
+    if (!drag) return;
+    if (spacer.hasPointerCapture(drag.id)) spacer.releasePointerCapture(drag.id);
+    drag = null;
+    spacer.classList.remove('op-resizing');
+    spacer.style.removeProperty('--op-divider');
+  }
+  // The virtual table can be replaced while scrolling. Capture on its stable
+  // parent and move only the guide until the user releases the pointer.
+  function moveDivider(event) {
+    const { columns, col, scale, startX, width } = drag;
+    const distance = (event.clientX + viewport.scrollLeft - startX) / scale;
+    const minWidth = Math.min(24, width); // Don't widen an already narrow column on press.
+    const nextWidth = Math.min(MAX_COLUMN_WIDTH, Math.max(minWidth, width + distance));
+    spacer.style.setProperty('--op-divider', `${ROW_HEADER + columns[col] + nextWidth}px`);
+    return nextWidth - width;
+  }
+  spacer.onpointermove = event => { if (event.pointerId === drag?.id) moveDivider(event); };
+  spacer.onpointercancel = spacer.onlostpointercapture = event => { if (event.pointerId === drag?.id) cancelResize(); };
+  spacer.onpointerup = event => {
+    if (event.pointerId !== drag?.id) return;
+    const delta = moveDivider(event);
+    const { columns, col } = drag;
+    cancelResize();
+    if (!delta) return;
+    for (let i = col + 1; i < columns.length; i++) columns[i] += delta;
+    windowKey = '';
+    draw();
+  };
   function draw() {
     if (disposed) return;
     const { sheet, rowAxis, columnAxis } = layoutFor(selected);
@@ -101,7 +140,7 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
     tabButtons.forEach((tab, index) => tab.setAttribute('aria-selected', String(index === selected)));
     spacer.style.width = `${ROW_HEADER + columns[colCount]}px`;
     spacer.style.height = `${COLUMN_HEADER + rows[rowCount]}px`;
-    const scale = parseFloat(getComputedStyle(content).zoom) || 1;
+    const scale = currentScale();
     const top = viewport.scrollTop / scale, left = viewport.scrollLeft / scale;
     const height = (viewport.clientHeight || 400) / scale, width = (viewport.clientWidth || 800) / scale;
     const startRow = rowCount ? Math.max(0, indexAt(rows, Math.max(0, top - COLUMN_HEADER)) - 12) : 0;
@@ -121,6 +160,20 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
     const thead = node('thead'), head = node('tr'); head.style.height = `${COLUMN_HEADER}px`;
     const corner = node('th'); corner.style.width = `${ROW_HEADER}px`; head.append(corner);
     for (let col = startCol; col < endCol; col++) { const th = node('th', '', columnName(colIndices[col])); th.scope = 'col'; th.style.whiteSpace = 'nowrap'; th.style.overflow = 'hidden'; head.append(th); }
+    thead.onpointermove = event => { thead.style.cursor = dividerAt(event, startCol) >= 0 ? 'col-resize' : ''; };
+    thead.onpointerdown = event => {
+      if (drag || event.button !== 0 || !event.isPrimary) return;
+      const col = dividerAt(event, startCol);
+      if (col < 0) return;
+      event.preventDefault();
+      spacer.setPointerCapture(event.pointerId);
+      drag = {
+        id: event.pointerId, col, columns, scale: currentScale(),
+        startX: event.clientX + viewport.scrollLeft, width: columns[col + 1] - columns[col],
+      };
+      spacer.classList.add('op-resizing');
+      moveDivider(event);
+    };
     thead.append(head); table.append(thead);
     const merged = new Map();
     for (const range of sheet.merges || []) {
@@ -193,5 +246,5 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
   const resize = new ResizeObserver(schedule); resize.observe(viewport);
   const zoom = new MutationObserver(schedule); zoom.observe(content, { attributes: true, attributeFilter: ['style'] });
   draw();
-  return { fitWidth: 0, dispose() { disposed = true; if (frame) cancelAnimationFrame(frame); viewport.removeEventListener('scroll', schedule); resize.disconnect(); zoom.disconnect(); layouts.clear(); spacer.remove(); auxiliary.replaceChildren(); } };
+  return { fitWidth: 0, dispose() { disposed = true; cancelResize(); if (frame) cancelAnimationFrame(frame); viewport.removeEventListener('scroll', schedule); resize.disconnect(); zoom.disconnect(); layouts.clear(); spacer.remove(); auxiliary.replaceChildren(); } };
 }

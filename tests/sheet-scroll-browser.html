@@ -47,6 +47,52 @@ async function withRenderedSheet(model,action){
   try{await rendered.ready;await action(root,viewport);}finally{rendered.dispose();host.remove();}
 }
 
+function dragDivider(root,header,offset,delta,end='pointerup'){
+  const spacer=root.querySelector('.op-sheet-spacer'),rect=header.getBoundingClientRect();
+  const x=offset<0?rect.right+offset:rect.left+offset;
+  // Synthetic events have no native pointer. Deliver captured moves to the spacer.
+  spacer.setPointerCapture=()=>{};
+  const send=(target,type,clientX)=>target.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerId:1,isPrimary:true,clientX}));
+  send(header,'pointerdown',x);
+  send(spacer,'pointermove',x+delta/2);
+  send(spacer,'pointermove',x+delta);
+  assert(spacer.classList.contains('op-resizing'),'没有显示列宽参考线');
+  send(spacer,end,x+delta);
+  assert(!spacer.classList.contains('op-resizing'),'拖动结束后仍显示参考线');
+}
+
+await check('缩放后从分界线右侧调宽前一列，合并格、隐藏列和工作表各自的列宽保持正确',async()=>{
+  const sheet={name:'第一页',rows:[[{value:'标题'}],[{value:1},,{value:3}]],columnWidths:[80,50,100],hiddenColumns:[,true],merges:[{startRow:0,startCol:0,endRow:0,endCol:2}]};
+  await withRenderedSheet({kind:'spreadsheet',format:'xlsx',sheets:[sheet,{...sheet,name:'第二页'}]},async root=>{
+    root.querySelector('.op-content').style.setProperty('--op-scale','1.5');
+    const width=address=>root.querySelector(`[data-address="${address}"]`).getBoundingClientRect().width;
+    root.querySelector('[data-address="C2"]').click();
+    dragDivider(root,root.querySelector('thead th:last-child'),2,60);
+    assert(width('A2')===180&&width('C2')===150&&width('A1')===330,'拖动距离、隐藏列或合并格宽度错误');
+    assert(root.querySelector('.op-selected')?.dataset.address==='C2','调整列宽后丢失选中状态');
+    const tabs=root.querySelectorAll('[role=tab]');
+    tabs[1].click();assert(width('A2')===120&&sheet.columnWidths[0]===80,'修改了其他工作表或原始列宽');
+    tabs[0].click();assert(width('A2')===180,'返回工作表后丢失列宽');
+  });
+});
+
+await check('横向滚动后调窄指定列，取消拖动不改变列宽，滚动往返后仍保留调整',async()=>{
+  const rows=[Array.from({length:100},(_,value)=>({value}))];
+  await withRenderedSheet({kind:'spreadsheet',format:'csv',sheets:[{name:'数据',rows}]},async(root,viewport)=>{
+    const header=()=>[...root.querySelectorAll('thead th')].find(th=>th.textContent==='Z');
+    viewport.scrollLeft=24*105;
+    await wait(header);
+    const original=viewport.scrollWidth;
+    dragDivider(root,header(),-2,50,'pointercancel');
+    assert(header().getBoundingClientRect().width===105,'取消拖动后列宽改变');
+    dragDivider(root,header(),-2,-35);
+    assert(viewport.scrollWidth===original-35,'横向滚动范围没有更新');
+    viewport.scrollLeft=0;await wait(()=>!header());
+    viewport.scrollLeft=24*105;await wait(header);
+    assert(header().getBoundingClientRect().width===70&&header().nextElementSibling.getBoundingClientRect().width===105,'滚动后列宽丢失或改错列');
+  });
+});
+
 await check('合并区域横跨虚拟窗口仍从原锚点读取，并保持完整合并区域的对齐',async()=>{
   const rows=[];rows[0]=[{value:'Merged anchor',style:{align:'center',verticalAlign:'middle'}}];rows[999]=Array.from({length:100},(_,col)=>({value:`LAST ${col}`}));
   await withRenderedSheet({kind:'spreadsheet',format:'xlsx',sheets:[{name:'Merged',rows,merges:[{startRow:0,startCol:0,endRow:499,endCol:99}]}]},async(root,viewport)=>{

@@ -25,6 +25,8 @@ node scripts/serve.mjs
 
 SDK 默认显示文档和右下角缩放控件，没有顶部文件信息栏、兼容提示横幅、底部状态栏、PPT 左侧页签或上一页 / 下一页按钮。Word、PPT 和 PDF 按纸页从上到下连续滚动；PPT / PDF 的远端页面按需绘制。电子表格通过纵向和横向滚动浏览，多个工作表时保留紧凑的工作表切换。
 
+在电子表格顶部拖动列标题之间的分界线，松开后即可调整左侧列的宽度。每张工作表分别保留本次预览的调整，重新打开文件后恢复原始列宽。此操作不会修改原文件。
+
 文件选择、文件名、加载进度和兼容提示由宿主管理。`open()` 返回的模型及 `load` 事件仍包含 `warnings`，iframe 的 `office-preview:loaded` 也会返回它们；去掉界面横幅不改变解析能力或兼容边界。打开失败时组件仍显示明确错误，并通知宿主。
 
 若宿主已有缩放工具，可用 `new OfficePreview(container, { showZoom: false })` 只挂载内容，通过实例的 `setZoom()` / `fit()` 控制。iframe 可用 `showZoom=0` 关闭内部缩放；同源 iframe 和原生 WebView 可调用现有 JS 桥，跨来源 iframe 使用下面的缩放消息。
