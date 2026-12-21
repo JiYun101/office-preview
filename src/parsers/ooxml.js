@@ -22,6 +22,6 @@ export async function parseOoxml(bytes, format, name = '') {
   const root = xmlPart(parts, main).documentElement.localName;
   if (!Object.hasOwn(ooxmlFormats, root) || !ooxmlFormats[root].includes(format)) throw new Error('Office 文件内容与扩展名不一致，或格式尚不支持。');
   if (Array.from(parts.keys()).some(path => /vbaProject\.bin$/i.test(path))) warnings.push('宏代码不会执行。');
-  const model = root === 'document' ? parseWord(parts, main, warnings) : root === 'workbook' ? parseWorkbook(parts, main, warnings) : parsePresentation(parts, main, warnings);
+  const model = root === 'document' ? parseWord(parts, main, warnings) : root === 'workbook' ? await parseWorkbook(parts, main, warnings) : parsePresentation(parts, main, warnings);
   return { ...model, format, name, warnings };
 }

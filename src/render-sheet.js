@@ -198,7 +198,8 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
         if (merge && (row !== merge.top || col !== merge.left)) continue;
         const sourceRow = merge?.startRow ?? rowIndices[row], sourceCol = merge?.startCol ?? colIndices[col];
         const cell = sheet.rows[sourceRow]?.[sourceCol], value = cell?.value ?? '', style = cell?.style || styleFor(sheet, sourceRow, sourceCol);
-        const display = formatted || (typeof value === 'number' && style.format) ? formatSpreadsheetValue(value, style.format, { date1904: sheet.date1904 }) : value;
+        const display = formatted || typeof value === 'boolean' || (typeof value === 'number' && style.format)
+          ? formatSpreadsheetValue(value, style.format, { date1904: sheet.date1904 }) : value;
         const td = node('td'); td.dataset.row = String(sourceRow); td.dataset.col = String(sourceCol);
         if (merge) { td.rowSpan = merge.bottom - merge.top + 1; td.colSpan = merge.right - merge.left + 1; }
         runStyle(td, style); td.style.textAlign = style.align || (typeof value === 'number' ? 'right' : 'left');
@@ -210,7 +211,7 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
           if (!style.borders?.bottom?.width) border(td, 'bottom', styleFor(sheet, nextRow, sourceCol).borders?.top);
           if (!style.borders?.right?.width) border(td, 'right', styleFor(sheet, sourceRow, nextCol).borders?.left);
         }
-        const box = node('div', 'op-cell-content'), text = node('span', 'op-cell-text', display);
+        const box = node('div', 'op-cell-content'), text = node('span', 'op-cell-text', cell?.formulaUnavailable ? '未计算' : display);
         box.style.alignItems = ({ top: 'flex-start', middle: 'center', bottom: 'flex-end' }[style.verticalAlign]) || 'flex-end';
         box.style.justifyContent = ({ center: 'center', right: 'flex-end' }[td.style.textAlign]) || 'flex-start';
         text.style.whiteSpace = style.wrapText ? 'pre-wrap' : 'pre';

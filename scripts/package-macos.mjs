@@ -64,7 +64,8 @@ export async function prepareMacPackage(outputDir = join(projectRoot, 'artifacts
   files.set(`${assetRoot}/demo/embed.js`, await readFile(join(projectRoot, 'demo', 'embed.js')));
   // Discover all current SDK modules, including newly added PDF/mail parsers.
   for (const name of await filesUnder(join(projectRoot, 'src'))) {
-    if (assetExtensions.has(extname(name).toLowerCase())) files.set(`${assetRoot}/src/${name}`, await readFile(join(projectRoot, 'src', ...name.split('/'))));
+    const license = /^vendor\/ironcalc\/(LICENSE-MIT|LICENSE-Apache-2\.0|THIRD-PARTY-NOTICES\.md)$/.test(name);
+    if (license || assetExtensions.has(extname(name).toLowerCase())) files.set(`${assetRoot}/src/${name}`, await readFile(join(projectRoot, 'src', ...name.split('/'))));
   }
   const owned = new Set(previous.files);
   const targets = new Map();

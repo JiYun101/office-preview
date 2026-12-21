@@ -1,4 +1,5 @@
 import { elements, children, first, attr, relationshipId, numberAttr, warn, xmlPart, relationships, relatedPath, onOff, rgb, richText, themeColors } from './ooxml-common.js';
+import { translateSharedFormula } from './xlsx-shared-formula.js';
 
 const MAX_ROWS = 50000;
 const MAX_COLUMNS = 1024;
@@ -34,7 +35,7 @@ function coordinate(reference) {
   return { row, col };
 }
 
-export function parseWorkbook(parts, path, warnings) {
+export async function parseWorkbook(parts, path, warnings) {
   const workbook = xmlPart(parts, path);
   const date1904 = xmlTrue(attr(first(workbook.documentElement, 'workbookPr'), 'date1904'));
   const rels = relationships(parts, path, warnings);
@@ -92,8 +93,12 @@ export function parseWorkbook(parts, path, warnings) {
     };
   });
   let totalCells = 0;
-  const sheets = children(first(workbook.documentElement, 'sheets'), 'sheet').map((sheet, sheetIndex) => {
-    if (['hidden', 'veryHidden'].includes(attr(sheet, 'state'))) return null;
+  // Bound the extra text from expanding a single shared expression across many cells.
+  let sharedCharacters = 0;
+  const pending = new Set(), errors = new WeakSet();
+  const sheetNodes = children(first(workbook.documentElement, 'sheets'), 'sheet');
+  const hidden = sheet => ['hidden', 'veryHidden'].includes(attr(sheet, 'state'));
+  function readSheet(sheet, sheetIndex) {
     const target = rels.get(relationshipId(sheet));
     if (!target?.target) throw new Error('工作表关系缺失或指向外部资源。');
     if (!target.type.endsWith('/worksheet')) {
@@ -106,6 +111,7 @@ export function parseWorkbook(parts, path, warnings) {
     const height = numberAttr(formatProperties, 'defaultRowHeight', -1);
     const defaultRowHeight = height > 0 ? Math.min(2000, height * 4 / 3) : undefined;
     const rows = [], rowHeights = [], hiddenRows = [], rowStyles = [];
+    const masters = new Map(), followers = [];
     let implicitRow = 0;
     for (const row of children(first(doc.documentElement, 'sheetData'), 'row')) {
       const rowIndex = numberAttr(row, 'r', implicitRow + 1) - 1;
@@ -128,8 +134,12 @@ export function parseWorkbook(parts, path, warnings) {
         implicitCol = position.col + 1;
         const type = attr(cell, 't');
         const cached = first(cell, 'v');
+        const formula = first(cell, 'f');
         let value = cached?.textContent ?? '';
-        if (type === 's') {
+        if (!type || type === 'n' || type === 'b') value = value.trim();
+        // A saved string can legitimately be empty. An empty numeric <v/> has no result.
+        const missing = formula && value === '' && !(type === 'str' && cached) && type !== 'inlineStr';
+        if (type === 's' && !missing) {
           const index = Number(value);
           if (!cached || !/^\d+$/.test(value) || index >= sharedStrings.length) throw new Error('Excel 共享字符串索引无效。');
           value = sharedStrings[index];
@@ -143,12 +153,16 @@ export function parseWorkbook(parts, path, warnings) {
           value = value === '' ? '' : Number(value);
         }
         const item = { value };
-        const formula = first(cell, 'f');
+        if (type === 'e') errors.add(item);
         if (formula) {
           item.formula = formula.textContent;
-          warn(warnings, '公式仅显示文件内缓存结果，当前不重新计算；缓存可能与实际结果不同。');
-          if (!cached) warn(warnings, '部分公式没有缓存结果，显示为空白。');
-          if (!formula.textContent) warn(warnings, '共享公式/数组公式的展开表达式尚未还原。');
+          const group = attr(formula, 'si');
+          if (attr(formula, 't') === 'shared' && group !== '') {
+            if (item.formula) masters.set(group, { ...position, formula: item.formula });
+            else followers.push({ ...position, group, item });
+          }
+          if (missing) pending.add(item);
+          else warn(warnings, '已有公式缓存值按文件保存的结果显示，可能已过期。');
         }
         const styleIndex = numberAttr(cell, 's', -1);
         if (styleIndex >= 0) {
@@ -157,6 +171,16 @@ export function parseWorkbook(parts, path, warnings) {
         }
         rows[rowIndex][position.col] = item;
       }
+    }
+    for (const { row, col, group, item } of followers) {
+      const master = masters.get(group);
+      if (!master) continue;
+      sharedCharacters += master.formula.length;
+      if (sharedCharacters > 32 * 1024 * 1024) {
+        warn(warnings, '共享公式展开后的文本过长，已停止展开。');
+        break;
+      }
+      item.formula = translateSharedFormula(master.formula, row - master.row, col - master.col) ?? '';
     }
     const merges = elements(doc, 'mergeCell').map(merge => {
       const range = attr(merge, 'ref').split(':');
@@ -185,8 +209,28 @@ export function parseWorkbook(parts, path, warnings) {
     if (elements(doc, 'autoFilter').length) warn(warnings, '自动筛选保留文件中已隐藏的行，预览中不可调整筛选条件。');
     return { name: attr(sheet, 'name') || `Sheet${sheetIndex + 1}`, rows, merges, columnWidths, rowHeights, defaultRowHeight,
       hiddenRows, hiddenColumns, rowStyles, columnStyles, defaultStyle: styles[0], date1904 };
-  }).filter(Boolean);
+  }
+  const byIndex = sheetNodes.map((sheet, index) => hidden(sheet) ? null : readSheet(sheet, index));
+  const sheets = byIndex.filter(Boolean);
   if (!sheets.length) throw new Error('工作簿中没有可预览的普通工作表。');
+  if (pending.size) {
+    try {
+      // Hidden sheets can supply inputs, but must never appear in the preview model.
+      sheetNodes.forEach((sheet, index) => {
+        if (hidden(sheet)) byIndex[index] = readSheet(sheet, index);
+      });
+      const names = children(first(workbook.documentElement, 'definedNames'), 'definedName')
+        .map(node => ({ name: attr(node, 'name'), sheet: numberAttr(node, 'localSheetId', -1), formula: node.textContent }));
+      const { calculateMissing } = await import('./xlsx-calculate.js');
+      calculateMissing(byIndex, pending, errors, names, warnings, {
+        maxRows: MAX_ROWS, maxColumns: MAX_COLUMNS, remaining: MAX_CELLS - totalCells,
+      });
+    } catch {
+      // A blocked/missing Wasm resource must not take down the rest of a workbook.
+      warn(warnings, '公式计算未完成，请检查工作表及本地 WebAssembly 资源。已有缓存结果仍可查看。');
+      for (const cell of pending) cell.formulaUnavailable = true;
+    }
+  }
   warn(warnings, 'XLSX 仅还原基本单元格样式；主题色变换、复杂数字格式、打印分页和样式继承可能不同。');
   return { kind: 'spreadsheet', sheets };
 }

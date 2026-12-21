@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.csv': 'text/csv; charset=utf-8', '.md': 'text/plain; charset=utf-8' };
 Object.assign(types, { '.doc': 'application/msword', '.xls': 'application/vnd.ms-excel', '.ppt': 'application/vnd.ms-powerpoint', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
-Object.assign(types, { '.pdf': 'application/pdf', '.eml': 'message/rfc822', '.msg': 'application/vnd.ms-outlook' });
+Object.assign(types, { '.pdf': 'application/pdf', '.eml': 'message/rfc822', '.msg': 'application/vnd.ms-outlook', '.wasm': 'application/wasm' });
 
 export async function startServer({ port = 4173, host = '127.0.0.1' } = {}) {
   const server = createServer(async (request, response) => {

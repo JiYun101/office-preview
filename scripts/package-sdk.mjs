@@ -32,6 +32,8 @@ await preview.open(file); // File / Blob，或 ArrayBuffer + { name: '报告.ppt
 
 默认只有内容和右下角缩放。PPT、PDF、Word 连续滚动；表格按上下/左右滚动访问，多工作表保留必要切换。兼容提示在返回模型和 load 事件的 warnings 中，由宿主选择显示。
 
+XLSX 系列优先读取文件中的公式结果，缺失时按需加载本地 IronCalc 0.9.1 计算。请保留 src/vendor/ironcalc/ 目录、许可及第三方声明，以 application/wasm 提供 .wasm 文件。如果 Worker 受 CSP 限制，需允许同源资源读取与 WebAssembly 编译。计算不可用时缓存结果仍保留，未能计算的单元格显示错误值或“未计算”。旧版 XLS 只读取已有缓存，CSV / TSV 按文本处理。
+
 若宿主自带缩放，构造时传 { showZoom: false }，再调用 setZoom / fit。
 
 iframe 指向 embed.html?parentOrigin=<编码后的宿主精确来源>，等待 office-preview:ready 后发送 { type: 'office-preview:open', requestId, buffer, name }，buffer 用 ArrayBuffer 和 transfer list。核对消息的 source、origin、requestId；成功返回 office-preview:loaded，失败返回 office-preview:error。

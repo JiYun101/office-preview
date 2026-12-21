@@ -1,8 +1,8 @@
 # Office Preview SDK
 
-本项目是纯自研预览内核的**开发验证版**，范围为 Word、Excel、PowerPoint、PDF 和 Outlook 单封邮件。同一套 JavaScript SDK 可嵌入网页，也可由 Windows WebView2 或 macOS WKWebView 承载。文档在本地工作线程中解析，不上传到服务器。
+本项目是 Office 预览内核的**开发验证版**，范围为 Word、Excel、PowerPoint、PDF 和 Outlook 单封邮件。同一套 JavaScript SDK 可嵌入网页，也可由 Windows WebView2 或 macOS WKWebView 承载。文档在本地工作线程中解析，不上传到服务器。
 
-解析器、XML 树、ZIP / OLE 容器读取、文档模型、渲染与嵌入协议均为本项目编写。没有接入 WPS、Microsoft Office、LibreOffice、ONLYOFFICE、商业转换服务或第三方文档解析库，没有 npm 依赖；压缩解码、字符解码、图像显示和字体排版使用浏览器标准 API。仓库为私有开发项目，未设置开源授权。
+解析器、XML 树、ZIP / OLE 容器读取、文档模型、渲染与嵌入协议均为本项目编写。XLSX 公式计算使用随包提供的 [IronCalc WebAssembly 计算模块](https://ironcalc.dev/wasm/index.html)。无需安装 Office 或连接转换服务。仓库为私有开发项目，第三方组件按随附许可分发。
 
 **当前不具备“全套 Office 完美预览”能力。** 能读取格式与能准确还原页面是不同的目标，下表给出本版实际边界。所有样例都是自产开发样本，通过这些样本不代表通过真实用户文档兼容验收。
 
@@ -37,7 +37,7 @@ SDK 默认显示文档和右下角缩放控件，没有顶部文件信息栏、�
 | --- | --- | --- |
 | CSV / TSV | 引号、引号转义、字段换行、空字段；逗号 / 分号 / 制表符；UTF-8 / BOM UTF-16 / GB18030 | 自动编码和分隔符识别可能需要手动纠正；所有字段按文字显示，不执行公式 |
 | DOCX | 默认 / 段落 / 字符样式继承、中西文字体槽；目录编号、缩进、点引导制表位与缓存页码；行距 / 网格；独立纸页、保存分页与自动排版；分节页眉页脚的文字、表格和内部图片；行内及无环绕浮图的页面 / 边距 / 段落 / 单元格锚点；表格不等宽网格、纵横合并、行高、单边边框、内边距、底色和垂直对齐 | 整本精确分页、脚注、复杂浮动环绕与图文组合对齐、表格样式条件继承、跨页表格拆分及固定行高溢出裁剪、公式与图表等仍不完整。目录和页眉页脚中的域显示文件保存的结果 |
-| XLSX | 多工作表、共享 / inline 字符串、数字 / 布尔 / 错误值、公式缓存值、常见数字和日期格式；行高列宽、合并区域、对齐、换行、边框、显式隐藏行列与工作表 | 复杂数字格式、公式重算、图表、图片、条件格式及打印布局尚不完整。预览保留已保存的筛选隐藏行 |
+| XLSX | 多工作表、共享 / inline 字符串、数字 / 布尔 / 错误值、公式缓存、缺失结果的本地计算、常见数字和日期格式；行高列宽、合并区域、对齐、换行、边框、显式隐藏行列与工作表 | 部分函数与引用、复杂数字格式、图表、图片、条件格式及打印布局尚不完整。预览保留已保存的筛选隐藏行 |
 | PPTX | 有效页序、文本与坐标、常见图片及裁剪、单对象旋转和翻转、静态表格及合并格、基础形状、背景与线性渐变、实际圆角 / 线宽、字距 / 段落间距、组坐标及部分占位符位置 | 表格主题样式、组旋转和翻转、完整母版 / 主题、路径渐变、SmartArt、图表、动画、切换、音视频和字体效果尚不完整 |
 | DOC 97–2003 | FIB / CLX / PieceTable；STSH、CHPX/PAPX 字符和段落格式；字体 / 目录制表位 / 自动列表 / 缓存字段；SEPX 页面、行网格与显式分页；PICF / BSE / BLIP 常见行内图片；分节页眉页脚及首页、奇偶页变体；基础表格的列宽、行高、边框和合并格 | 页眉页脚域使用文件保存的结果。嵌套表格、复杂样式、浮动环绕及原生精确分页仍有限制；加密不支持；仅当声明数据完整时接受末尾未填充的数据扇区 |
 | XLS 97–2003 | BIFF8、多工作表、共享字符串、缓存值、合并；FONT / XF / PALETTE 样式；字体、对齐、填充、边框、行高列宽；常见数字 / 日期 / 百分比格式；按文件隐藏行列与工作表 | 图表、绘图、条件格式、打印版式和公式计算尚未还原；复杂数字格式仍有限制；BIFF5 及更早版本不支持 |
@@ -57,6 +57,14 @@ PDF 画布按当前缩放与实际屏幕 DPI 生成像素，切换 DPI 时也会
 DOCX 浮图按文件的参考框、对齐方式及偏移定位，不参与行内图片的宽高和字号度量。表格保留源网格和单元格格式，行高区分 auto / atLeast / exact；用实际生效的内边距和边框计算行框，不使用报告名称或正文触发特殊分支。无环绕图片可覆盖表格边界和签署行；相对段落定位的浮图超过单元格可用高度时，将该格内容对齐到顶部，保持文字与浮图锚点一致。复杂图文组合的完整包围范围对齐和文字绕排仍不完整。
 
 邮件预览从本地 EML / MSG 文件读取内容，HTML 正文显示为纯文本。有原始字节的附件可下载，WebView 下载由宿主配置处理。远程图片、嵌入邮件预览、压缩 RTF、S/MIME 解密与签名验证尚未实现。
+
+## Excel 公式预览
+
+XLSX、XLSM、XLTX、XLTM 优先显示已保存的公式结果，包括零、布尔值和空字符串。缺少结果时，预览器在本地计算，保留公式文本和原有单元格格式，不写回文件。已经保存的结果也作为其他公式的输入，过期值和生成工具写入的占位零不会自动纠正。旧版 XLS 沿用缓存，CSV / TSV 中的公式只作为文本显示。
+
+支持跨表及隐藏表引用、命名区域、共享公式、动态数组，以及查找、统计、财务、工程、日期、文本、逻辑等函数。[函数样例测试](tests/xlsx-function-coverage.test.mjs)逐项核对 380 个函数的代表性输入。未覆盖所有参数组合。外部工作簿、宏、自定义函数、结构化表引用、部分 1904 日期系统公式和 [FORECAST.ETS 系列](https://github.com/ironcalc/IronCalc/blob/v0.9.1/base/src/functions/statistical/forecast.rs) 等仍有限制。单元格会显示计算错误值或“未计算”，宿主可读取 `warnings`。
+
+计算模块来自 `@ironcalc/wasm@0.9.1` 的官方 npm 包，保留 `wasm.js`、`wasm_bg.wasm`、`snippets/`、两份许可及[第三方声明](src/vendor/ironcalc/THIRD-PARTY-NOTICES.md)，按 [MIT 许可](src/vendor/ironcalc/LICENSE-MIT)分发。部署时保留 `src/vendor/ironcalc/` 目录结构，服务端以 `application/wasm` 提供 `.wasm`。仅在可见工作表缺少公式结果时加载。如果宿主对 Worker 设置了 CSP，需允许同源资源读取及 [WebAssembly 编译](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/script-src#unsafe_webassembly_execution)。模块加载失败时仍可查看普通数据和已有的缓存结果。
 
 ## 网页直接集成
 
@@ -195,7 +203,7 @@ PDF 最多 500 页，限制流解码和图像展开容量；EML 限制 MIME 嵌�
 
 后续高还原工作包括 Word 的样式、字体度量、分页与环绕，Excel 的复杂数字格式、公式与图表，PowerPoint 的母版、形状、动画与媒体，以及更早格式和其他 Office 产品。每项能力应以真实样本文档的内容、外观和交互结果验收。
 
-自研实现参考公开格式规范，没有复制第三方项目实现：
+自研文档解析与渲染参考以下公开格式规范。
 
 - [Microsoft MS-CFB 容器规范](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-cfb/53989ce4-7b05-4f8d-829b-d08d6148375b)
 - [Microsoft MS-DOC 正文读取](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/01d5d8c4-cf9c-4ef9-80fd-439e763cfe01)

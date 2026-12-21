@@ -40,6 +40,9 @@ test('macOS source package contains SwiftPM host and a complete local module gra
   assert.ok(!packageSource.includes('.package('), 'SwiftPM host must not download third-party packages');
   const assets = join(output, 'Sources', 'OfficePreviewMac', 'WebAssets');
   assert.match(await readFile(join(assets, 'embed.html'), 'utf8'), /demo\/embed\.js/);
+  for (const name of ['wasm_bg.wasm', 'LICENSE-MIT', 'LICENSE-Apache-2.0', 'THIRD-PARTY-NOTICES.md']) {
+    assert.ok(manifest.files.includes(resourcePrefix + 'src/vendor/ironcalc/' + name), `missing IronCalc asset ${name}`);
+  }
   const sourceModules = (await tree(join(projectRoot, 'src'))).filter(name => /\.js$/.test(name));
   for (const name of sourceModules) {
     const packaged = `src/${name}`;
