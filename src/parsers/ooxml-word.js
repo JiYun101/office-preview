@@ -2,12 +2,14 @@ import { EMU_PER_PIXEL, TWIPS_PER_PIXEL, elements, children, first, attr, number
 import { createWordStyles, mergeWordParagraph } from './ooxml-word-style.js';
 import { createWordNumbering } from './ooxml-word-numbering.js';
 import { parseWordTable } from './ooxml-word-table.js';
+import { createChartBudget, readOfficeChart } from './xlsx-chart.js';
 
 export function parseWord(parts, path, warnings) {
   const document = xmlPart(parts, path), body = first(document.documentElement, 'body');
   if (!body) throw new Error('DOCX 缺少文档正文。');
   const rels = relationships(parts, path, warnings);
   const styles = createWordStyles(parts, rels, warnings), numbering = createWordNumbering(parts, rels, styles, warnings);
+  const chartContext = { warnings, theme: styles.colors, budget: createChartBudget() };
   warn(warnings, 'DOCX 已读取样式、制表位和保存的分页标记；字体度量、浮动环绕与复杂分页仍可能不同，尚不保证精确分页。');
   const bodyStory = { rels, fields: [], counters: new Map(), sectionIndex: 0 };
   const sectionNodes = [];
@@ -30,26 +32,37 @@ export function parseWord(parts, path, warnings) {
     if (count > 1) warn(warnings, 'Word 多栏正文尚未按原始栏位排版。');
     return page;
   }
-  function picture(node, storyRels) {
-    const blip = elements(node, 'blip')[0], legacy = elements(node, 'imagedata')[0];
-    const id = attr(blip, 'embed') || attr(legacy, 'id');
-    const image = id || blip || legacy ? imageFromRelationship(parts, storyRels, id, warnings) : null;
-    if (!image) return null;
+  function drawingRun(node, storyRels) {
+    const ref = first(elements(node, 'graphicData')[0], 'chart');
     const extent = elements(node, 'extent')[0];
     const width = numberAttr(extent, 'cx') / EMU_PER_PIXEL, height = numberAttr(extent, 'cy') / EMU_PER_PIXEL;
-    if (width > 0) image.width = width;
-    if (height > 0) image.height = height;
+    let drawing, legacy;
+    if (ref) {
+      if (width <= 0 || height <= 0 || width > 32768 || height > 32768) {
+        warn(warnings, '部分 Word 图表尺寸无效，已跳过。');
+        return null;
+      }
+      drawing = readOfficeChart(parts, storyRels.get(relationshipId(ref)), chartContext);
+    } else {
+      const blip = elements(node, 'blip')[0];
+      legacy = elements(node, 'imagedata')[0];
+      if (!blip && !legacy) return null;
+      drawing = imageFromRelationship(parts, storyRels, attr(blip, 'embed') || attr(legacy, 'id'), warnings);
+    }
+    if (!drawing) return null;
+    if (width > 0) drawing.width = width;
+    if (height > 0) drawing.height = height;
     if (!extent && legacy) {
       const style = attr(elements(node, 'shape')[0], 'style');
       for (const key of ['width', 'height']) {
         const match = new RegExp(`(?:^|;)\\s*${key}\\s*:\\s*([0-9.]+)(pt|px|in|cm|mm)`).exec(style);
-        if (match) image[key] = Number(match[1]) * ({ pt: 4 / 3, px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4 }[match[2]]);
+        if (match) drawing[key] = Number(match[1]) * ({ pt: 4 / 3, px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4 }[match[2]]);
       }
     }
     const anchor = elements(node, 'anchor')[0];
     if (anchor) {
       const horizontal = first(anchor, 'positionH'), vertical = first(anchor, 'positionV');
-      image.anchor = {
+      drawing.anchor = {
         x: Number(first(horizontal, 'posOffset')?.textContent || 0) / EMU_PER_PIXEL,
         y: Number(first(vertical, 'posOffset')?.textContent || 0) / EMU_PER_PIXEL,
         relativeFromH: attr(horizontal, 'relativeFrom') || 'column', relativeFromV: attr(vertical, 'relativeFrom') || 'paragraph',
@@ -57,9 +70,9 @@ export function parseWord(parts, path, warnings) {
         behindText: ['1', 'true'].includes(attr(anchor, 'behindDoc')),
         wrap: children(anchor).find(child => /^wrap/.test(child.localName))?.localName || 'wrapNone',
       };
-      warn(warnings, '浮动图片已保留位置参考，复杂文字环绕尚未完整还原。');
+      warn(warnings, `浮动${ref ? '图表' : '图片'}已保留位置参考，复杂文字环绕尚未完整还原。`);
     }
-    return image;
+    return ref ? { chart: drawing } : { image: drawing };
   }
 
   function paragraph(node, topLevel, story) {
@@ -125,11 +138,13 @@ export function parseWord(parts, path, warnings) {
           else add({ text: '\n' }, style);
         } else if (tag === 'noBreakHyphen') add({ text: '\u2011' }, style);
         else if (tag === 'softHyphen') add({ text: '\u00ad' }, style);
-        else if (tag === 'drawing' || tag === 'pict') { const image = picture(child, story.rels); if (image) add({ text: '', image }, style); }
+        else if (tag === 'drawing' || tag === 'pict') { const drawing = drawingRun(child, story.rels); if (drawing) add({ text: '', ...drawing }, style); }
         else if (tag === 'oMath' || tag === 'oMathPara') warn(warnings, '数学公式尚未渲染。');
         else if (tag === 'AlternateContent') {
-          const choice = children(child, 'Choice').find(value => elements(value, 'drawing').length || elements(value, 'pict').length) || first(child, 'Fallback');
+          const choice = children(child, 'Choice').find(value => elements(value, 'drawing').length || elements(value, 'pict').length);
+          const before = runs.length;
           if (choice) visit(choice, style);
+          if (!choice || (runs.length === before && elements(choice, 'chart').length)) visit(first(child, 'Fallback'), style);
         } else if (tag !== 'txbxContent') visit(child, style);
       }
     }
@@ -212,7 +227,7 @@ export function parseWord(parts, path, warnings) {
   }
   const { headers, footers, titlePage, pageNumberStart, ...page } = sections[0];
   if (elements(body, 'del').length || elements(body, 'ins').length) warn(warnings, '修订内容按最终版本读取：保留插入、忽略删除。');
-  if (elements(body, 'chart').length || elements(body, 'graphicData').some(node => /chart|diagram/.test(attr(node, 'uri')))) warn(warnings, '图表和 SmartArt 尚未渲染。');
+  if (elements(body, 'graphicData').some(node => /diagram/.test(attr(node, 'uri')))) warn(warnings, 'SmartArt 尚未渲染。');
   if (elements(body, 'footnoteReference').length || elements(body, 'endnoteReference').length) warn(warnings, '脚注、尾注尚未显示。');
   if (elements(body, 'txbxContent').length) warn(warnings, '文本框内容尚未显示。');
   if (elements(body, 'sym').length) warn(warnings, '特殊符号字体映射尚未实现。');

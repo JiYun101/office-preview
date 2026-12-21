@@ -4,6 +4,8 @@ function node(tag, className, text) {
   return element;
 }
 
+const drawingOf = run => run.image || run.chart;
+
 export function renderWord(model, viewport, content, auxiliary, tools = {}) {
   let disposed = false, current, sectionIndex = 0, pageCount = 0, savedFlow = false;
   const defaults = { width: 794, height: 1123, marginTop: 96, marginBottom: 96, marginLeft: 96, marginRight: 96, ...model.page };
@@ -78,12 +80,12 @@ export function renderWord(model, viewport, content, auxiliary, tools = {}) {
       else if (data.numberingSuffix !== 'nothing') pieces.push({ text: ' ' });
     }
     for (const original of runs) {
-      const anchored = original.image?.anchor;
-      if (anchored) floating.push({ image: original.image });
-      const run = anchored ? { ...original, image: undefined } : original;
+      const anchored = drawingOf(original)?.anchor;
+      if (anchored) floating.push({ image: original.image, chart: original.chart });
+      const run = anchored ? { ...original, image: undefined, chart: undefined } : original;
       if (run.type === 'pageBreak') continue;
       if (anchored && !run.text) continue;
-      if (run.image) { pieces.push(run); continue; }
+      if (drawingOf(run)) { pieces.push(run); continue; }
       const text = String(run.text ?? '');
       const split = text.split('\t');
       for (let i = 0; i < split.length; i++) {
@@ -125,7 +127,7 @@ export function renderWord(model, viewport, content, auxiliary, tools = {}) {
     const entry = tabs.get(p);
     if (!entry) return;
     const { data, items } = entry;
-    const sizes = [...(data.runs || []).filter(run => !run.image?.anchor || run.text).map(run => run.fontSize), data.paragraphMarkStyle?.fontSize, data.numberingStyle?.fontSize].filter(value => value > 0);
+    const sizes = [...(data.runs || []).filter(run => !drawingOf(run)?.anchor || run.text).map(run => run.fontSize), data.paragraphMarkStyle?.fontSize, data.numberingStyle?.fontSize].filter(value => value > 0);
     if (sizes.length) p.style.fontSize = `${Math.max(...sizes)}px`;
     let normal = fontMetrics(p).height;
     for (const span of p.querySelectorAll('span:not(.op-word-tab):not(.op-word-tab-leader)')) normal = Math.max(normal, fontMetrics(span).height);
@@ -183,7 +185,10 @@ export function renderWord(model, viewport, content, auxiliary, tools = {}) {
         (parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)) / borderScale;
       // Oversized paragraph-anchored floats keep the row's normal flow height,
       // but clamp vertical centering to the cell's top content edge.
-      if (floating.some(({ image }) => image.anchor.relativeFromV === 'paragraph' && image.anchor.wrap === 'wrapNone' && image.height > available)) cell.style.verticalAlign = 'top';
+      if (floating.some(item => {
+        const drawing = drawingOf(item);
+        return drawing.anchor.relativeFromV === 'paragraph' && drawing.anchor.wrap === 'wrapNone' && drawing.height > available;
+      })) cell.style.verticalAlign = 'top';
     }
     for (const p of paragraphs) {
       const entry = tabs.get(p);
@@ -192,10 +197,10 @@ export function renderWord(model, viewport, content, auxiliary, tools = {}) {
       const columnLeft = cell ? (cellBox.left - paper.left) / scale + parseFloat(cellStyle.paddingLeft) : spec.marginLeft;
       const columnWidth = cell ? cellBox.width / scale - parseFloat(cellStyle.paddingLeft) - parseFloat(cellStyle.paddingRight) : spec.width - spec.marginLeft - spec.marginRight;
       for (const item of entry.floating) {
-        const image = item.image, anchor = image.anchor;
+        const drawing = drawingOf(item), anchor = drawing.anchor;
         if (!item.frame) {
-          item.frame = node('div', 'op-word-float'); tools.appendRuns(item.frame, [{ image }]);
-          Object.assign(item.frame.style, { position: 'absolute', width: `${image.width || 0}px`, height: `${image.height || 0}px`, zIndex: anchor.behindText ? '0' : '2' });
+          item.frame = node('div', 'op-word-float'); tools.appendRuns(item.frame, [item]);
+          Object.assign(item.frame.style, { position: 'absolute', width: `${drawing.width || 0}px`, height: `${drawing.height || 0}px`, zIndex: anchor.behindText ? '0' : '2' });
           for (const img of item.frame.querySelectorAll('img')) { img.style.maxWidth = 'none'; img.style.display = 'block'; }
         }
         const horizontal = {
@@ -209,8 +214,8 @@ export function renderWord(model, viewport, content, auxiliary, tools = {}) {
           paragraph: [(paragraph.top - paper.top) / scale, paragraph.height / scale], line: [(paragraph.top - paper.top) / scale, paragraph.height / scale],
         }[anchor.relativeFromV] || [(paragraph.top - paper.top) / scale, paragraph.height / scale];
         const offset = (box, align, size, value) => box[0] + (align === 'center' ? (box[1] - size) / 2 : ['right', 'bottom', 'outside'].includes(align) ? box[1] - size : align ? 0 : value || 0);
-        item.frame.style.left = `${offset(horizontal, anchor.alignH, image.width || 0, anchor.x)}px`;
-        item.frame.style.top = `${offset(vertical, anchor.alignV, image.height || 0, anchor.y)}px`;
+        item.frame.style.left = `${offset(horizontal, anchor.alignH, drawing.width || 0, anchor.x)}px`;
+        item.frame.style.top = `${offset(vertical, anchor.alignV, drawing.height || 0, anchor.y)}px`;
         page.body.style.zIndex = '1'; page.paper.append(item.frame);
       }
     }

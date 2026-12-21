@@ -137,5 +137,5 @@ export function createWordStyles(parts, rels, warnings) {
   const defaultParagraph = { snapToGrid: true, ...paragraph(first(first(defaults, 'pPrDefault'), 'pPr')) };
   const defaultTabStop = numberAttr(elements(settings, 'defaultTabStop')[0], 'val', 720) / 15;
   const evenAndOddHeaders = onOff(first(settings?.documentElement, 'evenAndOddHeaders'));
-  return { run, paragraph, resolve, defaultRun, defaultParagraph, defaultParagraphId, defaultCharacterId, defaultTabStop, evenAndOddHeaders };
+  return { run, paragraph, resolve, defaultRun, defaultParagraph, defaultParagraphId, defaultCharacterId, defaultTabStop, evenAndOddHeaders, colors };
 }

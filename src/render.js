@@ -1,6 +1,7 @@
 import { renderPdf } from './render-pdf.js';
 import { renderEmail } from './render-email.js';
 import { renderSheet } from './render-sheet.js';
+import { renderSheetChart } from './render-sheet-chart.js';
 import { gradientCss, colorOpacity } from './slide-paint.js';
 import { renderWord } from './render-word.js';
 
@@ -54,6 +55,12 @@ export function renderModel(model, viewport, content, auxiliary, onFitWidthChang
   const appendRuns = (parent, runs = [], options = {}) => {
     for (const run of runs) {
       if (run.image) parent.append(image(run.image, options.lazy));
+      if (run.chart) {
+        const svg = renderSheetChart(run.chart, run.chart.width, run.chart.height);
+        svg.classList.add('op-word-chart');
+        svg.style.aspectRatio = `${run.chart.width} / ${run.chart.height}`;
+        parent.append(svg);
+      }
       if (run.text !== undefined) { const span = node('span', '', run.text); runStyle(span, run); parent.append(span); }
     }
   };
@@ -188,6 +195,9 @@ export function renderModel(model, viewport, content, auxiliary, onFitWidthChang
               path.setAttribute('stroke-width', String(item.strokeWidth ?? 1));
               svg.append(path); element.append(svg); element.style.overflow = 'visible';
             }
+          } else if (item.type === 'chart') {
+            element = renderSheetChart(item.chart, item.width, item.height);
+            element.classList.add('op-slide-chart');
           } else if (item.type === 'table') element = slideTable(item);
           else element = slideText(item);
           Object.assign(element.style, { left: `${item.x || 0}px`, top: `${item.y || 0}px`, width: `${item.width || 0}px`, height: `${item.height || 0}px` });

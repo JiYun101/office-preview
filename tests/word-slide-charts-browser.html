@@ -1,0 +1,67 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Word 与 PPT 图表布局核验</title>
+<pre id="results">检查中…</pre><script type="module">
+import { renderModel } from '../src/render.js';
+import { viewerStyles } from '../src/styles.js';
+
+const results = [];
+const chart = { type: 'column', title: '季度销售', categories: ['春', '夏'],
+  series: [{ name: '销量', values: [23, 47], color: '#24645B' }], gapWidth: 150 };
+function near(value, expected, name) {
+  if (Math.abs(value - expected) > 0.2) throw new Error(`${name} 实测 ${value}，预期 ${expected}`);
+}
+async function check(name, model, verify) {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = host.attachShadow({ mode: 'open' }), style = document.createElement('style');
+  style.textContent = viewerStyles;
+  const viewport = document.createElement('div'), content = document.createElement('div');
+  viewport.append(content);
+  root.append(style, viewport);
+  try {
+    const rendered = renderModel(model, viewport, content, document.createElement('div'));
+    await rendered.ready;
+    verify(root);
+    for (const svg of root.querySelectorAll('svg.op-sheet-chart')) {
+      if (!svg.textContent.includes(chart.title) || !svg.querySelector('rect[fill="#24645B"]')) throw new Error('图表标题或数据柱缺失');
+    }
+    results.push({ name, ok: true });
+  } catch (error) { results.push({ name, ok: false, error: error.stack || error.message }); }
+}
+
+await check('Word 行内图表等比适应正文，浮动图表保留页面坐标', {
+  kind: 'document', format: 'docx', page: { width: 400, height: 400, marginTop: 20, marginRight: 20, marginBottom: 20, marginLeft: 20 },
+  blocks: [{ type: 'paragraph', runs: [
+    { chart: { ...chart, width: 720, height: 360 } },
+    { chart: { ...chart, width: 200, height: 120, anchor: { relativeFromH: 'page', relativeFromV: 'page', x: 45, y: 240 } } },
+  ] }],
+}, root => {
+  const page = root.querySelector('.op-word-page').getBoundingClientRect();
+  const inline = root.querySelector('.op-word-paragraph .op-word-chart').getBoundingClientRect();
+  const floating = root.querySelector('.op-word-float .op-word-chart').getBoundingClientRect();
+  near(inline.width, 360, '行内图表宽度');
+  near(inline.height, 180, '行内图表高度');
+  near(floating.left - page.left, 45, '浮动图表横坐标');
+  near(floating.top - page.top, 240, '浮动图表纵坐标');
+  near(floating.width, 200, '浮动图表宽度');
+  near(floating.height, 120, '浮动图表高度');
+});
+
+await check('PPT 图表按幻灯片坐标定位并随内容缩放', {
+  kind: 'presentation', format: 'pptx', width: 640, height: 360,
+  slides: [{ elements: [{ type: 'chart', chart, x: 40, y: 25, width: 400, height: 240 }] }],
+}, root => {
+  const svg = root.querySelector('.op-slide-chart'), slide = root.querySelector('.op-slide');
+  for (const zoom of [1, 1.5]) {
+    slide.style.zoom = zoom;
+    const box = svg.getBoundingClientRect(), frame = slide.getBoundingClientRect();
+    near(box.left - frame.left, 40 * zoom, '图表横坐标');
+    near(box.top - frame.top, 25 * zoom, '图表纵坐标');
+    near(box.width, 400 * zoom, '图表宽度');
+    near(box.height, 240 * zoom, '图表高度');
+  }
+});
+const passed = results.every(check => check.ok);
+window.officeBrowserTestResults = { total: results.length, passed, results };
+document.documentElement.dataset.status = passed ? 'pass' : 'fail';
+document.querySelector('#results').textContent = JSON.stringify(window.officeBrowserTestResults, null, 2);
+</script></html>

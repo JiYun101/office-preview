@@ -1,35 +1,13 @@
-import { formatSpreadsheetValue } from './spreadsheet-format.js';
+import { caption, format, palette, seriesColor, svg } from './render-chart-common.js';
+import { drawAxes, drawRadar } from './render-chart-2d.js';
+import { drawChart3D } from './render-chart-3d.js';
 
-const palette = ['#4472C4', '#ED7D31', '#A5A5A5', '#FFC000', '#5B9BD5', '#70AD47'];
-const number = new Intl.NumberFormat('en-US', { maximumFractionDigits: 6 });
-const format = (value, code) => code && code !== 'General' ? formatSpreadsheetValue(value, code) : number.format(value);
-const seriesColor = (series, index) => series.color || palette[index % palette.length];
-
-function svg(parent, tag, attributes, content) {
-  const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
-  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
-  if (content !== undefined) element.textContent = content;
-  parent?.append(element);
-  return element;
-}
-
-function caption(series, category, value, share) {
-  const parts = [];
-  if (series.showSeries) parts.push(series.name);
-  if (series.showCategory) parts.push(category);
-  const percent = series.showPercent && share !== undefined;
-  const percentFormat = series.labelFormat?.includes('%');
-  if (series.showValue) parts.push(format(value, percent && percentFormat ? undefined : series.labelFormat));
-  if (percent) parts.push(format(share, percentFormat ? series.labelFormat : '0%'));
-  return parts.join(' ');
-}
-
-// Chart coordinates are local to the drawing. Sheet zoom scales the entire SVG with its anchor.
+// Use local drawing coordinates so each host can position and scale the entire SVG.
 export function renderSheetChart(chart, width, height) {
   const scale = Math.max(1, 300 / width, 190 / height);
   const w = width * scale, h = height * scale;
   const root = svg(null, 'svg', { class: 'op-sheet-chart', width, height, viewBox: `0 0 ${w} ${h}`,
-    role: 'img', 'aria-label': chart.title || '工作表图表', 'font-size': 12, fill: '#404040' });
+    role: 'img', 'aria-label': chart.title || '图表', 'font-size': 12, fill: '#404040' });
   Object.assign(root.style, { background: '#fff', border: '1px solid #c8c8c8', overflow: 'hidden' });
   const measure = document.createElement('canvas').getContext('2d');
   measure.font = '12px "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
@@ -55,7 +33,7 @@ export function renderSheetChart(chart, width, height) {
   }
   const pie = chart.type === 'pie' || chart.type === 'doughnut';
   const first = chart.series[0];
-  const pointColor = i => first.colors?.[i] || first.color || palette[i % palette.length];
+  const pointColor = i => first.colors?.[i] || first.color || chart.accents?.[i % palette.length] || palette[i % palette.length];
   if (chart.legend) {
     const labels = pie ? chart.categories : chart.series.map((s, i) => s.name || `系列 ${i + 1}`);
     const horizontal = chart.legend === 'b' || chart.legend === 't';
@@ -76,12 +54,20 @@ export function renderSheetChart(chart, width, height) {
     }
     visible.forEach((label, i) => {
       const color = pie ? pointColor(i) : seriesColor(chart.series[i], i);
-      svg(root, 'rect', { x, y: y - 4.5, width: 9, height: 9, fill: color });
+      const series = chart.series[i];
+      if (!pie && (series.type === 'line' || series.type === 'scatter')) {
+        if (series.scatterStyle !== 'marker') svg(root, 'line', { x1: x - 2, x2: x + 11, y1: y, y2: y, stroke: color, 'stroke-width': 2 });
+        if (series.marker !== 'none' && (series.type === 'line' || /marker/i.test(series.scatterStyle))) {
+          svg(root, 'circle', { cx: x + 4.5, cy: y, r: 3, fill: color });
+        }
+      } else svg(root, 'rect', { x, y: y - 4.5, width: 9, height: 9, fill: color });
       text(label, x + 14, y, itemWidth - 16, 'start');
       if (horizontal) x += itemWidth; else y += 18;
     });
   }
-  if (pie) drawPie(root, area, chart, text, pointColor);
+  if (chart.view3D) drawChart3D(root, area, chart, text, length, pointColor);
+  else if (pie) drawPie(root, area, chart, text, pointColor);
+  else if (chart.type === 'radar') drawRadar(root, area, chart, text, length);
   else drawAxes(root, area, chart, text, length);
   return root;
 }
@@ -114,80 +100,4 @@ function drawPie(root, area, chart, text, pointColor) {
   });
   for (const { label, x, y } of labels) text(label, x, y, radius * 0.65, 'middle',
     { fill: '#fff', 'font-weight': 600, stroke: '#0006', 'stroke-width': 2.2, 'paint-order': 'stroke' });
-}
-
-function drawAxes(root, area, chart, text, length) {
-  const { series, categories, axisFormat, axisTitle } = chart;
-  const horizontal = chart.type === 'bar', line = chart.type === 'line';
-  let low = 0, high = 0;
-  for (const s of series) for (const value of s.values) {
-    if (value === null) continue;
-    low = Math.min(low, value); high = Math.max(high, value);
-  }
-  const intervals = Math.max(2, Math.min(6, Math.floor((horizontal ? area.width / 2 : area.height) / 45)));
-  const raw = (high - low || 1) / intervals;
-  const unit = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 2.5, 5, 10].find(n => n * unit >= raw) * unit;
-  const min = Math.floor(low / step), max = Math.ceil(high / step) || (low ? 0 : 1);
-  const ticks = Array.from({ length: max - min + 1 }, (_, i) => format(Number(((min + i) * step).toPrecision(12)), axisFormat));
-  const labelWidth = Math.min(area.width * 0.28, Math.max(...(horizontal ? categories : ticks).map(length))) + 10;
-  const left = area.x + labelWidth + (axisTitle && !horizontal ? 20 : 0);
-  const right = area.x + area.width - (horizontal ? 25 : 4);
-  const top = area.y + (horizontal ? 3 : 14);
-  const rotate = !horizontal && categories.some(name => length(name) > (right - left) / categories.length - 3);
-  const labelHeight = rotate ? Math.min(area.height * 0.31, 88, Math.max(...categories.map(length)) * 0.75 + 15) : 24;
-  const bottom = area.y + area.height - labelHeight - (axisTitle && horizontal ? 18 : 0);
-  const slot = (horizontal ? bottom - top : right - left) / categories.length;
-  const position = index => horizontal ? bottom - slot * (index + 0.5) : left + slot * (index + 0.5);
-  const coord = value => {
-    const ratio = (value / step - min) / (max - min);
-    return horizontal ? left + (right - left) * ratio : bottom - (bottom - top) * ratio;
-  };
-  const base = coord(0);
-  ticks.forEach((tick, i) => {
-    const p = coord((min + i) * step);
-    const ends = horizontal ? { x1: p, x2: p, y1: top, y2: bottom } : { y1: p, y2: p, x1: left, x2: right };
-    svg(root, 'line', { ...ends, stroke: min + i ? '#e1e4e8' : '#a6a6a6' });
-    if (horizontal) text(tick, p, bottom + 13, (right - left) / (ticks.length - 1) - 4);
-    else text(tick, left - 8, p, labelWidth - 8, 'end');
-  });
-  if (axisTitle) {
-    if (horizontal) text(axisTitle, (left + right) / 2, bottom + 33, right - left);
-    else text(axisTitle, 0, 0, bottom - top, 'middle', { transform: `translate(${area.x + 6},${(top + bottom) / 2}) rotate(-90)` });
-  }
-  const stride = Math.max(1, Math.ceil((rotate ? 21 : 16) / slot));
-  categories.forEach((name, i) => {
-    if (i % stride) return;
-    if (horizontal) text(name, left - 7, position(i), labelWidth - 8, 'end');
-    else if (rotate) text(name, 0, 0, Math.min((labelHeight - 12) * 1.4, position(i) * 1.35), 'end',
-      { transform: `translate(${position(i)},${bottom + 10}) rotate(-45)`, 'font-size': 11 });
-    else text(name, position(i), bottom + 14, slot - 2);
-  });
-  const bar = slot / (series.length + Math.max(0, Math.min(5, (chart.gapWidth ?? 150) / 100)));
-  series.forEach((s, j) => {
-    let path = '', move = true;
-    const color = seriesColor(s, j);
-    s.values.forEach((value, i) => {
-      if (value === null) { move = true; return; }
-      const center = position(i) + (line ? 0 : (j - (series.length - 1) / 2) * bar);
-      const p = coord(value), size = Math.abs(base - p), start = Math.min(base, p);
-      const fill = s.colors?.[i] || color;
-      let mark;
-      if (line) {
-        path += `${move ? 'M' : 'L'}${center},${p} `;
-        move = false;
-        mark = svg(root, 'circle', { cx: center, cy: p, r: 3, fill });
-      } else {
-        const box = horizontal ? { x: start, y: center - bar / 2, width: size, height: bar }
-          : { x: center - bar / 2, y: start, width: bar, height: size };
-        mark = svg(root, 'rect', { ...box, fill });
-      }
-      svg(mark, 'title', {}, `${categories[i]}  ${s.name}  ${format(value, s.labelFormat)}`);
-      const label = caption(s, categories[i], value);
-      if (!label) return;
-      if (horizontal) text(label, p + (value < 0 ? -4 : 4), center, value < 0 ? p - left : area.x + area.width - p, value < 0 ? 'end' : 'start');
-      else if (slot / series.length >= 18) text(label, center, p + (value < 0 ? 10 : -10), slot / series.length - 2, 'middle', { 'font-size': 11 });
-    });
-    if (line) svg(root, 'path', { d: path, stroke: color, 'stroke-width': 2, fill: 'none' });
-  });
 }

@@ -1,6 +1,6 @@
 import { elements, children, first, attr, relationshipId, numberAttr, warn, xmlPart, relationships, relatedPath, onOff, rgb, richText, themeColors } from './ooxml-common.js';
 import { translateSharedFormula } from './xlsx-shared-formula.js';
-import { readSheetCharts } from './xlsx-chart.js';
+import { createChartBudget, readSheetCharts } from './xlsx-chart.js';
 import { coordinate, MAX_ROWS, MAX_COLUMNS } from './xlsx-grid.js';
 
 const MAX_CELLS = 1000000;
@@ -228,7 +228,7 @@ export async function parseWorkbook(parts, path, warnings) {
   // Chart references may point to later sheets and cells with missing formula caches.
   if (drawings.length) {
     const sources = new Map(sheets.map(sheet => [sheet.name.toLowerCase(), sheet]));
-    const budget = { charts: 100, points: 50000 };
+    const budget = createChartBudget();
     for (const drawing of drawings) {
       const sheet = byIndex[drawing.sheetIndex];
       const charts = readSheetCharts(parts, drawing, { sheet, sources, theme, warnings, budget });

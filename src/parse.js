@@ -3,12 +3,13 @@ import { ooxmlFormats, parseOoxml } from './parsers/ooxml.js';
 import { parseLegacy } from './parsers/legacy.js';
 
 const OOXML_FORMATS = Object.values(ooxmlFormats).flat();
+const chartSupport = '支持常见二维图表、堆积图、面积图、散点图、雷达图、主次轴组合图，以及三维柱形图、条形图和饼图的静态预览。';
 
 export const capabilities = Object.freeze([
   { formats: ['csv', 'tsv'], level: '基础数据预览', detail: '引号、换行、分隔符、UTF-8 / UTF-16 / GB18030；按文本显示，不执行公式。' },
-  { formats: ooxmlFormats.document, level: '基础纸页预览', detail: '样式继承、目录与制表位、行内/无环绕浮图、表格、分节页眉页脚、保存分页与自动排版；复杂环绕和精确分页仍有限制。' },
-  { formats: ooxmlFormats.workbook, level: '基础数据预览', detail: '工作表、公式缓存与缺失结果的本地计算、跨表引用、共享公式和动态数组、常见数字和日期格式、基础样式、隐藏行列与工作表，支持常见二维柱形图、条形图、折线图、饼图和单环图。部分函数、外部引用、复杂图表与数字格式仍有限制。' },
-  { formats: ooxmlFormats.presentation, level: '基础静态预览', detail: '幻灯片顺序、文字定位、图片裁剪、单对象旋转和翻转、基础形状与静态表格；尚无完整母版、动画及音视频。' },
+  { formats: ooxmlFormats.document, level: '基础纸页预览', detail: '样式继承、目录与制表位、行内/无环绕浮图、表格、分节页眉页脚、保存分页与自动排版。' + chartSupport + '图表使用自身保存的数据，复杂环绕和精确分页仍有限制。' },
+  { formats: ooxmlFormats.workbook, level: '基础数据预览', detail: '工作表、公式缓存与缺失结果的本地计算、跨表引用、共享公式和动态数组、常见数字和日期格式、基础样式、隐藏行列与工作表。' + chartSupport + '部分函数、外部引用、复杂图表与数字格式仍有限制。' },
+  { formats: ooxmlFormats.presentation, level: '基础静态预览', detail: '幻灯片顺序、文字定位、图片裁剪、单对象旋转和翻转、基础形状与静态表格。' + chartSupport + '图表使用自身保存的数据，尚无完整母版、动画及音视频。' },
   { formats: ['doc'], level: '97–2003 基础纸页预览', detail: '正文、字符与段落样式、目录制表位、自动编号、常见图片、基础表格和分节页眉页脚；复杂表格、环绕及原生分页仍有限制。' },
   { formats: ['xls'], level: 'BIFF8 基础版式预览', detail: '单元格、字体、对齐、边框、填充、行高列宽、常见数字格式及隐藏行列与工作表；图表和打印版式尚未还原。' },
   { formats: ['ppt'], level: '97–2003 基础静态版式', detail: '真实页面尺寸、定位文本、形状颜色、常见图片、基础母版和静态表格；复杂图形、媒体和动画仍有限制。' },

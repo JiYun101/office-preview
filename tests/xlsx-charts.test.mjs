@@ -111,11 +111,101 @@ test('XLSX distinguishes columns and horizontal bars and keeps indexed cache gap
 
 test('XLSX skips malformed, unsupported and external charts without losing cells or a sibling line chart', async () => {
   const { sheets, warnings } = await workbook([
-    '<broken>', chart(`<c:radarChart>${literal}</c:radarChart>`), null, chart(`<c:lineChart>${literal}</c:lineChart>`),
+    '<broken>', chart(`<c:surface3DChart>${literal}</c:surface3DChart>`), null, chart(`<c:lineChart>${literal}</c:lineChart>`),
   ]);
   assert.equal(sheets[0].rows[0][0].value, '门店');
   assert.deepEqual(sheets[0].charts?.map(plot => plot.type), ['line']);
   assert.deepEqual(sheets[0].charts[0].series[0].values, [0, -7]);
   assert.ok(warnings.some(message => message.includes('外部')));
   assert.ok(warnings.some(message => message.includes('图表')));
+});
+
+test('XLSX keeps stacked groups and matches secondary axes by ID, independent of plot order', async () => {
+  const combined = chart(`<c:lineChart>${literal}<c:axId val="3"/><c:axId val="4"/></c:lineChart>
+    <c:barChart><c:barDir val="col"/><c:grouping val="stacked"/>${literal}${literal}
+      <c:gapWidth val="95%"/><c:axId val="1"/><c:axId val="2"/></c:barChart>
+    <c:valAx><c:axId val="4"/><c:scaling><c:min val="0"/><c:max val="1"/></c:scaling>
+      <c:axPos val="r"/><c:numFmt formatCode="0%"/><c:majorUnit val="0.2"/></c:valAx>
+    <c:valAx><c:axId val="2"/><c:axPos val="l"/><c:numFmt formatCode="#,##0"/></c:valAx>`);
+  const area = chart(`<c:areaChart><c:grouping val="percentStacked"/>${literal}${literal}</c:areaChart>`);
+  const radar = chart(`<c:radarChart><c:radarStyle val="filled"/>${literal}</c:radarChart>`);
+  const { sheets } = await workbook([combined, area, radar]);
+  const [combo, filled, web] = sheets[0].charts;
+  assert.deepEqual(combo.series.map(s => [s.type, s.axis, s.groupIndex, s.grouping]), [
+    ['line', 1, 0, 'standard'], ['column', 0, 1, 'stacked'], ['column', 0, 1, 'stacked'],
+  ]);
+  assert.equal(combo.series[1].gapWidth, 95);
+  assert.equal(combo.axes[0].format, '#,##0');
+  assert.deepEqual(combo.axes[1], { min: 0, max: 1, majorUnit: 0.2, title: '', format: '0%' });
+  assert.equal(filled.type, 'area');
+  assert.equal(filled.grouping, 'percentStacked');
+  assert.equal(web.type, 'radar');
+  assert.equal(web.series[0].radarStyle, 'filled');
+});
+
+test('XLSX scatter preserves non-uniform numeric X, Y and gaps when filtering hidden rows', async () => {
+  const scatter = chart(`<c:scatterChart><c:scatterStyle val="smoothMarker"/><c:ser>
+    <c:xVal><c:numRef><c:f>'店''铺 数据'!A1:A4</c:f></c:numRef></c:xVal>
+    <c:yVal><c:numLit><c:ptCount val="4"/><c:pt idx="0"><c:v>0</c:v></c:pt>
+      <c:pt idx="1"><c:v>7</c:v></c:pt><c:pt idx="3"><c:v>13</c:v></c:pt></c:numLit></c:yVal>
+    </c:ser><c:axId val="5"/><c:axId val="6"/></c:scatterChart>
+    <c:valAx><c:axId val="6"/><c:axPos val="l"/><c:majorUnit val="5"/></c:valAx>
+    <c:valAx><c:axId val="5"/><c:axPos val="b"/><c:majorUnit val="10"/></c:valAx>`);
+  const { sheets } = await workbook([scatter], `
+    <row r="1"><c r="A1"><v>-3</v></c></row><row r="2" hidden="1"><c r="A2"><v>12</v></c></row>
+    <row r="3"><c r="A3"><v>27</v></c></row><row r="4"><c r="A4"><v>86.5</v></c></row>`);
+  const [plot] = sheets[0].charts;
+  assert.equal(plot.type, 'scatter');
+  assert.equal(plot.series[0].scatterStyle, 'smoothMarker');
+  assert.deepEqual(plot.series[0].xValues, [-3, 27, 86.5]);
+  assert.deepEqual(plot.series[0].values, [0, null, 13]);
+  assert.equal(plot.xAxis.majorUnit, 10);
+  assert.equal(plot.axes[0].majorUnit, 5);
+});
+
+test('scatter charts distinguish implicit X from a missing X cache and exclude unpaired values', async () => {
+  const scatter = x => chart(`<c:scatterChart><c:ser>${x}
+    <c:yVal><c:numLit><c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>700</c:v></c:pt></c:numLit></c:yVal>
+  </c:ser></c:scatterChart>`);
+  const { sheets, warnings } = await workbook([
+    scatter(''), scatter('<c:xVal><c:numRef><c:f>不存在!A1:A2</c:f></c:numRef></c:xVal>'),
+    scatter('<c:xVal><c:numLit><c:pt idx="0"><c:v>5</c:v></c:pt></c:numLit></c:xVal>'),
+  ]);
+  assert.equal(sheets[0].charts.length, 2);
+  const [implicit, partial] = sheets[0].charts;
+  assert.deepEqual(implicit.series[0].xValues, [1, 2]);
+  assert.deepEqual(partial.series[0].xValues, [5, null]);
+  assert.deepEqual(partial.series[0].values, [3, null]);
+  assert.ok(warnings.some(w => w.includes('没有可读取的数据')));
+});
+
+test('3D chart colours honour the saved point fill modifiers and series label separator', async () => {
+  const series = literal.replace('<c:val>', `<c:dPt><c:idx val="1"/><c:spPr>
+    <a:solidFill><a:srgbClr val="80CCFE"><a:shade val="50000"/></a:srgbClr></a:solidFill>
+    </c:spPr></c:dPt><c:val>`);
+  const { sheets } = await workbook([chart(`<c:bar3DChart><c:barDir val="col"/><c:varyColors val="1"/>${series}
+    <c:dLbls><c:showVal val="1"/><c:showCatName val="1"/><c:separator> / </c:separator></c:dLbls></c:bar3DChart>`)]);
+  const [item] = sheets[0].charts[0].series;
+  assert.equal(item.varyColors, true);
+  assert.equal(item.colors[1], '#40667F');
+  assert.equal(item.separator, ' / ');
+});
+
+test('XLSX keeps explicit 3D camera, projection and bar and pie geometry, even at zero rotation', async () => {
+  const view = '<c:view3D><c:rotX val="0"/><c:hPercent val="75%"/><c:rotY val="333"/><c:depthPercent val="120"/><c:rAngAx val="0"/><c:perspective val="60"/></c:view3D>';
+  const bar = chart(`<c:bar3DChart><c:barDir val="bar"/><c:grouping val="stacked"/>${literal}
+    <c:gapDepth val="80%"/><c:shape val="cylinder"/></c:bar3DChart>`, view);
+  const column = chart(`<c:bar3DChart><c:barDir val="col"/><c:grouping val="standard"/>${literal}</c:bar3DChart>`);
+  const pie = chart(`<c:pie3DChart>${literal.replace('<c:val>', '<c:explosion val="9"/><c:dPt><c:idx val="1"/><c:explosion val="25"/></c:dPt><c:val>')}</c:pie3DChart>`, view);
+  const { sheets } = await workbook([bar, column, pie]);
+  const [horizontal, vertical, slices] = sheets[0].charts;
+  assert.deepEqual(horizontal.view3D, { rotX: 0, rotY: 333, hPercent: 75, depthPercent: 120, rAngAx: false, perspective: 60 });
+  assert.deepEqual([horizontal.type, horizontal.grouping, horizontal.gapDepth, horizontal.shape], ['bar', 'stacked', 80, 'cylinder']);
+  assert.equal(vertical.type, 'column');
+  assert.equal(vertical.grouping, 'standard');
+  assert.ok(vertical.view3D);
+  assert.equal(slices.type, 'pie');
+  assert.equal(slices.view3D.rotY, 333);
+  assert.equal(slices.series[0].explosion, 9);
+  assert.equal(slices.series[0].explosions[1], 25);
 });

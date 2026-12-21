@@ -1,5 +1,6 @@
 import { EMU_PER_PIXEL, elements, children, first, attr, relationshipId, numberAttr, warn, xmlPart, relationships, relatedPath, imageFromRelationship, themeColors } from './ooxml-common.js';
 import { readDrawingColor, cssColor, readLinearFill } from './ooxml-paint.js';
+import { createChartBudget, readOfficeChart } from './xlsx-chart.js';
 
 const flag = (node, name) => ['1', 'true'].includes(attr(node, name));
 
@@ -31,6 +32,7 @@ export function parsePresentation(parts, path, warnings) {
   const height = numberAttr(size, 'cy', 6858000) / EMU_PER_PIXEL;
   if (width <= 0 || height <= 0) throw new Error('PPTX 幻灯片尺寸无效。');
   const baseTheme = themeColors(parts, rels);
+  const budget = createChartBudget();
   warn(warnings, 'PPTX 当前还原基本文本、图片、几何形状和静态表格；母版装饰、完整样式继承和精确文字换行尚未实现。');
 
   function placeholderShape(document, shape) {
@@ -158,6 +160,14 @@ export function parsePresentation(parts, path, warnings) {
 
     function visit(tree, mapping = { x: 0, y: 0, sx: 1, sy: 1 }) {
       for (const shape of children(tree)) {
+        if (shape.localName === 'AlternateContent') {
+          const choice = children(shape, 'Choice').find(value => elements(value, 'chart').length);
+          if (!choice) continue;
+          const before = result.length;
+          visit(choice, mapping);
+          if (result.length === before) visit(first(shape, 'Fallback'), mapping);
+          continue;
+        }
         if (shape.localName === 'grpSp') {
           const transform = first(first(shape, 'grpSpPr'), 'xfrm');
           const off = first(transform, 'off');
@@ -176,18 +186,29 @@ export function parsePresentation(parts, path, warnings) {
         }
         if (!['sp', 'pic', 'cxnSp', 'graphicFrame'].includes(shape.localName)) continue;
         if (shape.localName === 'graphicFrame') {
-          const table = first(first(first(shape, 'graphic'), 'graphicData'), 'tbl');
-          if (!table) {
-            warn(warnings, '幻灯片中的图表、SmartArt 和嵌入对象尚未渲染。');
+          const graphicData = first(first(shape, 'graphic'), 'graphicData');
+          const table = first(graphicData, 'tbl'), ref = first(graphicData, 'chart');
+          if (!table && !ref) {
+            warn(warnings, '幻灯片中的 SmartArt 和嵌入对象尚未渲染。');
             continue;
           }
           const transform = first(shape, 'xfrm');
           if (!transform) {
-            warn(warnings, '部分 PPTX 表格没有可解析的位置，未显示。');
+            warn(warnings, '部分 PPTX 表格或图表没有可解析的位置，未显示。');
             continue;
           }
-          const data = tableData(table, mapping);
-          if (data) result.push({ type: 'table', ...rectangle(transform, mapping), ...objectTransform(transform), ...data });
+          const rect = rectangle(transform, mapping);
+          if (ref) {
+            if (!(rect.width > 0 && rect.height > 0 && rect.width <= 32768 && rect.height <= 32768)) {
+              warn(warnings, '部分 PPTX 图表尺寸无效，已跳过。');
+              continue;
+            }
+            const chart = readOfficeChart(parts, slideRels.get(relationshipId(ref)), { warnings, theme, budget });
+            if (chart) result.push({ type: 'chart', ...rect, ...objectTransform(transform), chart });
+          } else {
+            const data = tableData(table, mapping);
+            if (data) result.push({ type: 'table', ...rect, ...objectTransform(transform), ...data });
+          }
           continue;
         }
         const properties = first(shape, 'spPr');

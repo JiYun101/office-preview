@@ -36,7 +36,7 @@ XLSX 系列优先读取文件中的公式结果，缺失时按需加载本地 Ir
 
 若宿主自带缩放，构造时传 { showZoom: false }，再调用 setZoom / fit。表格默认以 100% 打开。点击“适合宽度”或调用 fit() 后，SDK 会按工作表和图表的完整宽度适配窗口，切换工作表或调整窗口、列宽时重新计算。手动缩放后停止自动适配。
 
-XLSX 系列可静态预览工作表内常见的二维柱形图、条形图、折线图、饼图和单环图。缺少图表缓存时支持可见工作表中的单行或单列引用。堆积图、组合图、三维图表和独立图表工作表尚不支持。
+XLSX 工作表、DOCX 和 PPTX 支持常见二维图表（含堆积、面积、散点、雷达和主次轴组合图），以及按保存视角绘制的三维柱形图、条形图和饼图。图表为静态近似预览。Excel 可在缺少缓存时读取可见工作表中的单行或单列引用。Word 和 PPT 使用图表自身保存的数据，无法解析时尝试加载备用图片。暂不读取独立图表工作表、嵌入工作簿和外部数据源。
 
 iframe 指向 embed.html?parentOrigin=<编码后的宿主精确来源>，等待 office-preview:ready 后发送 { type: 'office-preview:open', requestId, buffer, name }，buffer 用 ArrayBuffer 和 transfer list。核对消息的 source、origin、requestId；成功返回 office-preview:loaded，失败返回 office-preview:error。
 
