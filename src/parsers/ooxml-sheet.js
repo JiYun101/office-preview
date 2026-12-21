@@ -1,8 +1,8 @@
 import { elements, children, first, attr, relationshipId, numberAttr, warn, xmlPart, relationships, relatedPath, onOff, rgb, richText, themeColors } from './ooxml-common.js';
 import { translateSharedFormula } from './xlsx-shared-formula.js';
+import { readSheetCharts } from './xlsx-chart.js';
+import { coordinate, MAX_ROWS, MAX_COLUMNS } from './xlsx-grid.js';
 
-const MAX_ROWS = 50000;
-const MAX_COLUMNS = 1024;
 const MAX_CELLS = 1000000;
 const BUILTIN_FORMATS = {
   0: 'General', 1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00',
@@ -23,17 +23,6 @@ const BORDER_STYLES = new Map([
 ]);
 
 const xmlTrue = value => value === '1' || value === 'true';
-
-function coordinate(reference) {
-  const match = /^\$?([A-Z]{1,3})\$?([1-9]\d*)$/i.exec(reference);
-  if (!match) throw new Error(`无效的 Excel 单元格坐标：${reference}`);
-  let col = 0;
-  for (const character of match[1].toUpperCase()) col = col * 26 + character.charCodeAt(0) - 64;
-  const row = Number(match[2]) - 1;
-  col -= 1;
-  if (row >= MAX_ROWS || col >= MAX_COLUMNS) throw new Error(`工作表超出当前预览范围：最多 ${MAX_ROWS} 行、${MAX_COLUMNS} 列。`);
-  return { row, col };
-}
 
 export async function parseWorkbook(parts, path, warnings) {
   const workbook = xmlPart(parts, path);
@@ -96,6 +85,7 @@ export async function parseWorkbook(parts, path, warnings) {
   // Bound the extra text from expanding a single shared expression across many cells.
   let sharedCharacters = 0;
   const pending = new Set(), errors = new WeakSet();
+  const drawings = [];
   const sheetNodes = children(first(workbook.documentElement, 'sheets'), 'sheet');
   const hidden = sheet => ['hidden', 'veryHidden'].includes(attr(sheet, 'state'));
   function readSheet(sheet, sheetIndex) {
@@ -204,11 +194,15 @@ export async function parseWorkbook(parts, path, warnings) {
         if (style) columnStyles[index] = style;
       }
     }
-    if (elements(doc, 'drawing').length || elements(doc, 'legacyDrawing').length) warn(warnings, '工作表中的图表、图片、批注绘图尚未显示。');
+    const drawing = first(doc.documentElement, 'drawing');
+    if (drawing && !hidden(sheet)) drawings.push({ sheetIndex, path: target.target, id: relationshipId(drawing) });
+    const view = first(first(doc.documentElement, 'sheetViews'), 'sheetView');
+    const showGridLines = !['0', 'false'].includes(attr(view, 'showGridLines'));
+    if (first(doc.documentElement, 'legacyDrawing')) warn(warnings, '工作表中的旧式绘图和批注尚未显示。');
     if (elements(doc, 'conditionalFormatting').length) warn(warnings, '条件格式尚未计算。');
     if (elements(doc, 'autoFilter').length) warn(warnings, '自动筛选保留文件中已隐藏的行，预览中不可调整筛选条件。');
     return { name: attr(sheet, 'name') || `Sheet${sheetIndex + 1}`, rows, merges, columnWidths, rowHeights, defaultRowHeight,
-      hiddenRows, hiddenColumns, rowStyles, columnStyles, defaultStyle: styles[0], date1904 };
+      hiddenRows, hiddenColumns, rowStyles, columnStyles, defaultStyle: styles[0], date1904, showGridLines };
   }
   const byIndex = sheetNodes.map((sheet, index) => hidden(sheet) ? null : readSheet(sheet, index));
   const sheets = byIndex.filter(Boolean);
@@ -229,6 +223,16 @@ export async function parseWorkbook(parts, path, warnings) {
       // A blocked/missing Wasm resource must not take down the rest of a workbook.
       warn(warnings, '公式计算未完成，请检查工作表及本地 WebAssembly 资源。已有缓存结果仍可查看。');
       for (const cell of pending) cell.formulaUnavailable = true;
+    }
+  }
+  // Chart references may point to later sheets and cells with missing formula caches.
+  if (drawings.length) {
+    const sources = new Map(sheets.map(sheet => [sheet.name.toLowerCase(), sheet]));
+    const budget = { charts: 100, points: 50000 };
+    for (const drawing of drawings) {
+      const sheet = byIndex[drawing.sheetIndex];
+      const charts = readSheetCharts(parts, drawing, { sheet, sources, theme, warnings, budget });
+      if (charts.length) sheet.charts = charts;
     }
   }
   warn(warnings, 'XLSX 仅还原基本单元格样式；主题色变换、复杂数字格式、打印分页和样式继承可能不同。');

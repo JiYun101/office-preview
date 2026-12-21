@@ -38,6 +38,29 @@ await check('CSV 引号字段中的单独CR也增加行高，不裁掉下一行�
   assert(text.getBoundingClientRect().height<=box.getBoundingClientRect().height+0.5,'下一行文字超出单元格可见内容区域');
 }));
 
+await check('适合宽度按钮放大窄表、缩小宽表，容器改变大小后继续适配',()=>withViewer(async(preview,root)=>{
+  const viewport=root.querySelector('.op-viewport'),fit=root.querySelector('button[aria-label="适合宽度"]');
+  const open=async (count,rows=1)=>{
+    const line=Array.from({length:count},(_,i)=>i+1).join(',');
+    await preview.open(new File([Array(rows).fill(line).join('\n')],'width.csv'));
+    assert(preview.zoom===1,'打开表格应默认按 100% 显示');
+  };
+  const fits=()=>Math.abs(root.querySelector('.op-sheet-spacer').getBoundingClientRect().width-viewport.clientWidth)<=2;
+  await open(4);
+  preview.setZoom(1.2);fit.click();
+  assert(preview.zoom>1&&fits(),'窄表没有按包含行号的完整宽度放大');
+  const before=preview.zoom;
+  root.host.parentElement.style.width='640px';
+  await wait(()=>preview.zoom<before&&fits());
+  await open(18,12);preview.setZoom(2);fit.click();
+  assert(preview.zoom<1&&fits()&&viewport.scrollWidth<=viewport.clientWidth+2,'宽表未完整缩小到可视范围');
+  preview.setZoom(1.25);root.host.parentElement.style.width='700px';
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  assert(preview.zoom===1.25,'手动选择的缩放被窗口变化覆盖');
+  await open(1);fit.click();assert(preview.zoom===3,'极窄表没有按 300% 上限缩放');
+  await open(40);fit.click();assert(preview.zoom===0.2,'极宽表没有按 20% 下限缩放');
+}));
+
 async function withRenderedSheet(model,action){
   const host=document.createElement('div');host.className='viewer';area.append(host);
   const root=host.attachShadow({mode:'open'}),style=document.createElement('style');style.textContent=viewerStyles;
@@ -60,6 +83,46 @@ function dragDivider(root,header,offset,delta,end='pointerup'){
   send(spacer,end,x+delta);
   assert(!spacer.classList.contains('op-resizing'),'拖动结束后仍显示参考线');
 }
+
+await check('数据区外的饼图随列宽移动，滚动及切换工作表后仍定位到原单元格',async()=>{
+  const chart={type:'pie',title:'各渠道销售额占比',legend:'r',anchor:{from:{col:18,row:40,x:9,y:7},width:420,height:260},
+    categories:['门店','线上'],series:[{name:'销售额',values:[62,38],showPercent:true}]};
+  const sheet={name:'概览',rows:[[{value:'销售额'}]],defaultColumnWidth:100,defaultRowHeight:24,hiddenColumns:[,true],hiddenRows:[,true],charts:[chart]};
+  await withRenderedSheet({kind:'spreadsheet',format:'xlsx',sheets:[sheet,{name:'明细',rows:[[{value:62}]]}]},async(root,viewport)=>{
+    const pie=()=>root.querySelector('svg.op-sheet-chart'),tabs=root.querySelectorAll('[role=tab]');
+    const svg=pie();
+    assert(svg?.textContent.includes(chart.title)&&svg.querySelectorAll('path').length>=2,'没有绘制饼图标题及扇区');
+    assert([...svg.querySelectorAll('text')].some(label=>label.textContent==='62%'),'饼图缺少百分比标签');
+    const start=svg.getBoundingClientRect();
+    dragDivider(root,root.querySelector('thead th[scope=col]'),-2,40);
+    const moved=pie().getBoundingClientRect();
+    assert(Math.abs(moved.left-start.left-40)<1&&moved.width===420,'调宽前面的列后，定宽图表位置或宽度错误');
+    viewport.scrollTo(viewport.scrollWidth,viewport.scrollHeight);
+    await wait(()=>root.querySelector('[data-address="S41"]'));
+    const anchor=root.querySelector('[data-address="S41"]').getBoundingClientRect(),rect=pie().getBoundingClientRect(),box=viewport.getBoundingClientRect();
+    assert(pie()===svg&&root.querySelectorAll('.op-sheet-chart').length===1,'虚拟滚动重建或重复显示了图表');
+    assert(Math.abs(rect.left-anchor.left-9)<1&&Math.abs(rect.top-anchor.top-7)<1,'隐藏行列或锚点偏移计算错误');
+    assert(rect.right<=box.left+viewport.clientWidth+1&&rect.bottom<=box.top+viewport.clientHeight+1,'无法滚动到图表右下角');
+    tabs[1].click();assert(!pie(),'图表出现在其他工作表');
+    tabs[0].click();assert(Math.abs(pie().getBoundingClientRect().left-moved.left)<1,'切回后图表位置丢失');
+  });
+});
+
+await check('双锚点柱状图与列宽同步，正负数分布在零线两侧',async()=>{
+  const chart={type:'column',title:'门店差额',anchor:{from:{col:0,row:1},to:{col:5,row:13}},
+    categories:['甲','乙','丙'],series:[{name:'差额',values:[20,null,-10],color:'#15803D',showValue:true}]};
+  const sheet={name:'明细',rows:[[{value:'门店'}]],defaultColumnWidth:100,defaultRowHeight:24,showGridLines:false,charts:[chart]};
+  await withRenderedSheet({kind:'spreadsheet',format:'xlsx',sheets:[sheet]},async root=>{
+    const plot=()=>root.querySelector('.op-sheet-chart');
+    const bars=plot().querySelectorAll('rect');
+    assert(bars.length===2&&bars[0].getAttribute('fill')==='#15803D','柱体数或颜色错误');
+    const positive=bars[0].getBoundingClientRect(),negative=bars[1].getBoundingClientRect();
+    assert(Math.abs(positive.bottom-negative.top)<1&&Math.abs(positive.height-2*negative.height)<1,'正负柱位置或比例错误');
+    assert(getComputedStyle(root.querySelector('td')).borderRightColor==='rgba(0, 0, 0, 0)','文件已关闭网格线');
+    dragDivider(root,root.querySelector('thead th[scope=col]'),-2,50);
+    assert(plot().getBoundingClientRect().width===550,'双锚点图表未跟随调整后的列宽');
+  });
+});
 
 await check('缩放后从分界线右侧调宽前一列，合并格、隐藏列和工作表各自的列宽保持正确',async()=>{
   const sheet={name:'第一页',rows:[[{value:'标题'}],[{value:1},,{value:3}]],columnWidths:[80,50,100],hiddenColumns:[,true],merges:[{startRow:0,startCol:0,endRow:0,endCol:2}]};

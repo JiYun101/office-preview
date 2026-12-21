@@ -1,4 +1,6 @@
 import { formatSpreadsheetValue } from './spreadsheet-format.js';
+import { renderSheetChart } from './render-sheet-chart.js';
+import { MAX_ROWS, MAX_COLUMNS } from './parsers/xlsx-grid.js';
 
 function node(tag, className = '', text) {
   const element = document.createElement(tag); element.className = className;
@@ -20,17 +22,19 @@ function indexAt(offsets, position) {
 }
 
 function layoutAxis(count, hidden, sizeAt) {
-  const indices = [], offsets = [0], positions = new Uint32Array(count + 1);
-  for (let index = 0; index < count; index++) {
-    positions[index] = indices.length;
-    if (hidden?.[index]) continue;
-    const size = sizeAt(index);
-    if (size === 0) continue;
-    indices.push(index);
-    offsets.push(offsets.at(-1) + size);
+  const indices = [], offsets = [0], positions = [0];
+  function extend(limit, pixels = Infinity) {
+    for (let index = positions.length - 1; index < limit && offsets.at(-1) < pixels; index++) {
+      const size = hidden?.[index] ? 0 : sizeAt(index);
+      if (size > 0) {
+        indices.push(index);
+        offsets.push(offsets.at(-1) + size);
+      }
+      positions.push(indices.length);
+    }
   }
-  positions[count] = indices.length;
-  return { indices, offsets, positions };
+  extend(count);
+  return { indices, offsets, positions, extend };
 }
 
 // Only the visible rows/columns exist as cells. The spacer retains the complete
@@ -44,7 +48,7 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
   const formatted = model.format === 'xls';
   const measure = document.createElement('canvas').getContext('2d');
   const layouts = new Map();
-  let selected = 0, disposed = false, frame = 0, windowKey = '', selectedAddress = '', drag = null;
+  let selected = 0, disposed = false, frame = 0, windowKey = '', selectedAddress = '', drag = null, fitWidth = 0;
   content.style.padding = '0';
   const spacer = node('div', 'op-sheet-spacer');
   Object.assign(spacer.style, { position: 'relative', background: '#fff' });
@@ -65,6 +69,10 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
     const sheet = sheets[index];
     let rowCount = sheet.rows.length, colCount = sheet.rows.reduce((max, row) => Math.max(max, row?.length || 0), 1);
     for (const merge of sheet.merges || []) { rowCount = Math.max(rowCount, merge.endRow + 1); colCount = Math.max(colCount, merge.endCol + 1); }
+    for (const { anchor: { from, to } } of sheet.charts || []) {
+      rowCount = Math.max(rowCount, from.row, to?.row ?? 0);
+      colCount = Math.max(colCount, from.col, to?.col ?? 0);
+    }
     let digit = 7;
     if (formatted && sheet.defaultFont) {
       measure.font = `${sheet.defaultFont.fontSize || 14}px ${fontStack(sheet.defaultFont.fontFamily || 'Arial')}`;
@@ -86,8 +94,38 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
       }
       return Math.max(0, height);
     });
-    const result = { sheet, rowAxis, columnAxis };
+    const result = { sheet, rowAxis, columnAxis, charts: (sheet.charts || []).map(chart => ({ chart })) };
     layouts.set(index, result); return result;
+  }
+  function positionCharts({ charts, columnAxis, rowAxis }) {
+    const leftAt = ({ col, x = 0 }) => columnAxis.offsets[columnAxis.positions[col]] + x;
+    const topAt = ({ row, y = 0 }) => rowAxis.offsets[rowAxis.positions[row]] + y;
+    const nodes = [];
+    let right = 0, bottom = 0;
+    for (const item of charts) {
+      const { anchor } = item.chart, { from, to } = anchor;
+      const left = leftAt(from), top = topAt(from);
+      const width = to ? leftAt(to) - left : anchor.width;
+      const height = to ? topAt(to) - top : anchor.height;
+      if (!(width > 0 && height > 0)) continue;
+      if (item.width !== width || item.height !== height) {
+        item.svg = renderSheetChart(item.chart, width, height);
+        item.width = width; item.height = height;
+      }
+      Object.assign(item.svg.style, { position: 'absolute', left: `${ROW_HEADER + left}px`, top: `${COLUMN_HEADER + top}px`, zIndex: '0' });
+      nodes.push(item.svg);
+      right = Math.max(right, left + width);
+      bottom = Math.max(bottom, top + height);
+    }
+    // Fixed-size charts can extend past the last cell. Continue the grid up to
+    // the XLSX preview limits without adding cells to the workbook model.
+    columnAxis.extend(MAX_COLUMNS, right);
+    rowAxis.extend(MAX_ROWS, bottom);
+    fitWidth = ROW_HEADER + Math.max(right, columnAxis.offsets.at(-1));
+    spacer.style.width = `${fitWidth}px`;
+    spacer.style.height = `${COLUMN_HEADER + Math.max(bottom, rowAxis.offsets.at(-1))}px`;
+    options.onFitWidthChange?.();
+    return nodes;
   }
   const styleFor = (sheet, row, col) => sheet.rows[row]?.[col]?.style || sheet.rowStyles?.[row] || sheet.columnStyles?.[col] || sheet.defaultStyle || {};
   function border(element, side, value) {
@@ -133,13 +171,14 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
   };
   function draw() {
     if (disposed) return;
-    const { sheet, rowAxis, columnAxis } = layoutFor(selected);
+    const layout = layoutFor(selected);
+    const { sheet, rowAxis, columnAxis } = layout;
+    // Only sheet changes and column resizing invalidate the drawing anchors.
+    const chartNodes = windowKey ? null : positionCharts(layout);
     const { indices: rowIndices, offsets: rows, positions: rowPositions } = rowAxis;
     const { indices: colIndices, offsets: columns, positions: colPositions } = columnAxis;
     const rowCount = rowIndices.length, colCount = colIndices.length;
     tabButtons.forEach((tab, index) => tab.setAttribute('aria-selected', String(index === selected)));
-    spacer.style.width = `${ROW_HEADER + columns[colCount]}px`;
-    spacer.style.height = `${COLUMN_HEADER + rows[rowCount]}px`;
     const scale = currentScale();
     const top = viewport.scrollTop / scale, left = viewport.scrollLeft / scale;
     const height = (viewport.clientHeight || 400) / scale, width = (viewport.clientWidth || 800) / scale;
@@ -151,6 +190,7 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
     if (key === windowKey) return;
     windowKey = key;
     const table = node('table', 'op-grid op-sheet-formatted op-sheet-window'); table.setAttribute('aria-label', `${sheet.name} 工作表`);
+    if (sheet.showGridLines === false) table.classList.add('op-no-gridlines');
     table.dataset.startRow = String(rowIndices[startRow] ?? 0); table.dataset.endRow = String(rowCount ? rowIndices[endRow - 1] + 1 : 0);
     table.dataset.startCol = String(colIndices[startCol] ?? 0); table.dataset.endCol = String(colCount ? colIndices[endCol - 1] + 1 : 0);
     Object.assign(table.style, { position: 'absolute', top: `${rows[startRow]}px`, left: `${columns[startCol]}px`, width: `${ROW_HEADER + columns[endCol] - columns[startCol]}px`, tableLayout: 'fixed', borderCollapse: formatted ? 'collapse' : 'separate', borderSpacing: '0' });
@@ -236,8 +276,11 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
       if (!cell || !table.contains(cell)) return;
       table.querySelector('.op-selected')?.classList.remove('op-selected'); cell.classList.add('op-selected'); selectedAddress = cell.dataset.address;
     };
-    spacer.replaceChildren(table);
-    if (!rowCount) { const empty = node('div', 'op-empty', '空工作表'); Object.assign(empty.style, { position: 'absolute', left: '60px', top: '40px' }); spacer.append(empty); }
+    if (!chartNodes) spacer.firstElementChild.replaceWith(table);
+    else {
+      spacer.replaceChildren(table, ...chartNodes);
+      if (!rowCount && !chartNodes.length) { const empty = node('div', 'op-empty', '空工作表'); Object.assign(empty.style, { position: 'absolute', left: '60px', top: '40px' }); spacer.append(empty); }
+    }
   }
   function schedule() {
     if (disposed || frame) return;
@@ -247,5 +290,5 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
   const resize = new ResizeObserver(schedule); resize.observe(viewport);
   const zoom = new MutationObserver(schedule); zoom.observe(content, { attributes: true, attributeFilter: ['style'] });
   draw();
-  return { fitWidth: 0, dispose() { disposed = true; cancelResize(); if (frame) cancelAnimationFrame(frame); viewport.removeEventListener('scroll', schedule); resize.disconnect(); zoom.disconnect(); layouts.clear(); spacer.remove(); auxiliary.replaceChildren(); } };
+  return { get fitWidth() { return fitWidth; }, dispose() { disposed = true; cancelResize(); if (frame) cancelAnimationFrame(frame); viewport.removeEventListener('scroll', schedule); resize.disconnect(); zoom.disconnect(); layouts.clear(); spacer.remove(); auxiliary.replaceChildren(); } };
 }

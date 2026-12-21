@@ -29,7 +29,8 @@ export class OfficePreview extends EventTarget {
     this.zoom = 1; this._serial = 0; this._destroyed = false;
     this._initialZoom = Number.isFinite(options.zoom) && options.zoom > 0 ? options.zoom : null;
     this._autoFit = true;
-    this._resize = new ResizeObserver(() => { if (this._autoFit && this.rendered) this.fit(); });
+    this._refit = () => { if (this._autoFit && this.rendered) this.fit(); };
+    this._resize = new ResizeObserver(this._refit);
     this._resize.observe(this.viewport);
     this.message('等待打开文件', '');
     if (this._initialZoom) this.setZoom(this._initialZoom);
@@ -37,7 +38,17 @@ export class OfficePreview extends EventTarget {
   el(tag, className, text) { const element = document.createElement(tag); element.className = className; if (text !== undefined) element.textContent = text; return element; }
   message(title, detail, error = false) { const box = this.el('div', error ? 'op-error' : 'op-empty'); box.append(this.el('strong', '', title), this.el('span', '', detail)); this.content.replaceChildren(box); }
   setZoom(value) { this._autoFit = false; this.zoom = Math.max(0.2, Math.min(3, Number(value) || 1)); this.content.style.setProperty('--op-scale', String(this.zoom)); this.scaleLabel.textContent = `${Math.round(this.zoom * 100)}%`; }
-  fit() { this.setZoom(this.rendered?.fitWidth ? Math.min(1.5, this.viewport.clientWidth / this.rendered.fitWidth) : 1); this._autoFit = true; }
+  fit() {
+    const width = this.rendered?.fitWidth;
+    const available = this.viewport.clientWidth;
+    if (width && this.model?.kind === 'spreadsheet') {
+      this.setZoom(available / width);
+      // A vertical scrollbar can appear or disappear. Report the final zoom to the host.
+      const adjusted = this.viewport.clientWidth;
+      if (adjusted !== available) this.setZoom(adjusted / width);
+    } else this.setZoom(width ? Math.min(1.5, available / width) : 1);
+    this._autoFit = true;
+  }
   getDocument() { return this.model ?? null; }
   getCapabilities() { return capabilities; }
   async open(input, options = {}) {
@@ -69,14 +80,16 @@ export class OfficePreview extends EventTarget {
       });
       if (serial !== this._serial) throw new DOMException('已取消打开文件。', 'AbortError');
       this.model = model; this.shell.setAttribute('aria-label', model.name || '文件预览');
-      this.rendered = renderModel(model, this.viewport, this.content, this.auxiliary);
+      this.rendered = renderModel(model, this.viewport, this.content, this.auxiliary, this._refit);
       const cancelled = new Promise((_, reject) => {
         this._cancel = () => reject(new DOMException('已取消打开文件。', 'AbortError'));
       });
       try { await Promise.race([Promise.resolve(this.rendered.ready), cancelled]); }
       finally { if (serial === this._serial) this._cancel = null; }
       if (serial !== this._serial) throw new DOMException('已取消打开文件。', 'AbortError');
-      if (this._initialZoom) this.setZoom(this._initialZoom); else this.fit();
+      // Keep the initial sheet at reading size until the user requests fit.
+      if (this._initialZoom) this.setZoom(this._initialZoom);
+      else if (model.kind !== 'spreadsheet') this.fit();
       this.dispatchEvent(new CustomEvent('load', { detail: model })); return model;
     } catch (error) {
       if (serial === this._serial && error.name !== 'AbortError') {

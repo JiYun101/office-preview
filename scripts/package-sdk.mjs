@@ -34,7 +34,9 @@ await preview.open(file); // File / Blob，或 ArrayBuffer + { name: '报告.ppt
 
 XLSX 系列优先读取文件中的公式结果，缺失时按需加载本地 IronCalc 0.9.1 计算。请保留 src/vendor/ironcalc/ 目录、许可及第三方声明，以 application/wasm 提供 .wasm 文件。如果 Worker 受 CSP 限制，需允许同源资源读取与 WebAssembly 编译。计算不可用时缓存结果仍保留，未能计算的单元格显示错误值或“未计算”。旧版 XLS 只读取已有缓存，CSV / TSV 按文本处理。
 
-若宿主自带缩放，构造时传 { showZoom: false }，再调用 setZoom / fit。
+若宿主自带缩放，构造时传 { showZoom: false }，再调用 setZoom / fit。表格默认以 100% 打开。点击“适合宽度”或调用 fit() 后，SDK 会按工作表和图表的完整宽度适配窗口，切换工作表或调整窗口、列宽时重新计算。手动缩放后停止自动适配。
+
+XLSX 系列可静态预览工作表内常见的二维柱形图、条形图、折线图、饼图和单环图。缺少图表缓存时支持可见工作表中的单行或单列引用。堆积图、组合图、三维图表和独立图表工作表尚不支持。
 
 iframe 指向 embed.html?parentOrigin=<编码后的宿主精确来源>，等待 office-preview:ready 后发送 { type: 'office-preview:open', requestId, buffer, name }，buffer 用 ArrayBuffer 和 transfer list。核对消息的 source、origin、requestId；成功返回 office-preview:loaded，失败返回 office-preview:error。
 

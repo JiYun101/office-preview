@@ -30,7 +30,7 @@ function runStyle(element, style = {}) {
   if (Number.isFinite(style.baselineShift) && style.baselineShift) { element.style.position = 'relative'; element.style.top = `${-style.baselineShift}px`; }
 }
 
-export function renderModel(model, viewport, content, auxiliary) {
+export function renderModel(model, viewport, content, auxiliary, onFitWidthChange) {
   const urls = new Set();
   const wordImageUrls = model.kind === 'document' ? new WeakMap() : null;
   let activeUrls = null;
@@ -64,7 +64,7 @@ export function renderModel(model, viewport, content, auxiliary) {
     const rendered = renderWord(model, viewport, content, auxiliary, { appendRuns: (parent, runs) => appendRuns(parent, runs, { lazy: true }), runStyle });
     return { ready: rendered.ready, get fitWidth() { return rendered.fitWidth; }, dispose() { rendered.dispose(); for (const url of urls) URL.revokeObjectURL(url); urls.clear(); } };
   }
-  if (model.kind === 'spreadsheet') return renderSheet(model, viewport, content, auxiliary, { runStyle, fontStack });
+  if (model.kind === 'spreadsheet') return renderSheet(model, viewport, content, auxiliary, { runStyle, fontStack, onFitWidthChange });
   if (model.kind === 'presentation') {
     const slides = model.slides || [], width = model.width || 960, height = model.height || 540;
     const stack = node('div', 'op-slide-stack'); stack.style.width = `${width}px`;
