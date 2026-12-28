@@ -140,6 +140,7 @@ export function renderWord(model, viewport, content, auxiliary, tools = {}) {
     if (grid && data.snapToGrid !== false) line = Math.ceil((line - 0.01) / grid) * grid;
     p.style.lineHeight = `${line}px`;
     p.style.minHeight = `${line}px`;
+    if (!items.length) return;
     const scale = pageScale(page), left = page.body.getBoundingClientRect().left;
     for (let i = 0; i < items.length; i++) {
       const tab = items[i], element = tab.element;
@@ -220,7 +221,7 @@ export function renderWord(model, viewport, content, auxiliary, tools = {}) {
       }
     }
   }
-  function table(data) {
+  function table(data, rowCount = data.rows?.length || 0) {
     const element = node('table', 'op-word-table');
     element.style.margin = '0';
     if (data.width > 0) element.style.width = `${data.width}px`;
@@ -239,7 +240,8 @@ export function renderWord(model, viewport, content, auxiliary, tools = {}) {
       const style = ({ single: 'solid', nil: 'none', thick: 'solid', dashSmallGap: 'dashed', dotDash: 'dashed', dotDotDash: 'dashed' })[border.style] || border.style || 'solid';
       return `${border.width || 0}px ${style} ${border.color || '#000'}`;
     };
-    for (const [rowIndex, row] of (data.rows || []).entries()) {
+    for (let rowIndex = 0; rowIndex < rowCount; rowIndex++) {
+      const row = data.rows[rowIndex];
       const tr = node('tr');
       const properties = data.rowProperties?.[rowIndex] || {};
       if (properties.height > 0 && properties.heightRule !== 'auto') rowHeights.set(tr, properties);
@@ -298,26 +300,148 @@ export function renderWord(model, viewport, content, auxiliary, tools = {}) {
     }
     return region;
   }
-  function place(element, data) {
-    current.body.append(element);
-    layoutRows(element);
+  function layoutBlock(element) {
     if (element.matches('.op-word-paragraph')) layoutParagraph(element, current);
     else for (const p of element.querySelectorAll('.op-word-paragraph')) layoutParagraph(p, current);
-    const limit = hasSaved && savedFlow && !current.footer ? current.spec.height - current.spec.marginTop : current.height;
-    if (current.body.children.length > 1 && current.body.scrollHeight > limit + 2) {
-      const moving = [element];
-      let previous = element.previousElementSibling;
-      while (previous && tabs.get(previous)?.data.keepNext) { moving.unshift(previous); previous = previous.previousElementSibling; }
-      if (moving.length < current.body.children.length) {
-        for (const item of moving) item.remove();
-        newPage();
-        for (const item of moving) {
-          current.body.append(item);
-          if (item.matches('.op-word-paragraph')) layoutParagraph(item, current);
-          else for (const p of item.querySelectorAll('.op-word-paragraph')) layoutParagraph(p, current);
+  }
+  function moveWithHeading(element) {
+    const moving = [element];
+    let previous = element.previousElementSibling;
+    while (previous && tabs.get(previous)?.data.keepNext) { moving.unshift(previous); previous = previous.previousElementSibling; }
+    if (!previous) return false;
+    for (const item of moving) item.remove();
+    newPage();
+    for (const item of moving) { current.body.append(item); layoutBlock(item); }
+    return true;
+  }
+  // Locate the first character on the next visual line, including when a
+  // wrapped line crosses several differently styled runs.
+  function lineBreakAt(p, bottom) {
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT), range = document.createRange();
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      let low = 0, high = text.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        range.setStart(text, mid); range.setEnd(text, mid + 1);
+        const box = range.getBoundingClientRect();
+        if ((box.top + box.bottom) / 2 < bottom) low = mid + 1;
+        else high = mid;
+      }
+      if (low < text.length) return { text, offset: low };
+    }
+  }
+  function splitTextRow(row) {
+    if (row.querySelector('table, img, svg, .op-word-tab')) return;
+    for (const p of row.querySelectorAll('p')) {
+      const entry = tabs.get(p);
+      if (entry?.floating.length || entry?.data.keepLines) return;
+    }
+    const scale = pageScale(current);
+    const bottom = current.body.getBoundingClientRect().top + current.height * scale;
+    const available = (bottom - row.getBoundingClientRect().top) / scale;
+    const head = row.cloneNode(false), tail = row.cloneNode(false);
+    tail.style.height = '';
+    for (const cell of row.cells) {
+      const before = cell.cloneNode(false), after = cell.cloneNode(false);
+      head.append(before); tail.append(after);
+      if (!cell.firstElementChild) continue;
+      const style = getComputedStyle(cell), first = cell.firstElementChild;
+      const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(getComputedStyle(first).marginTop);
+      const limit = first.getBoundingClientRect().top + (available - padding - parseFloat(style.borderBottomWidth)) * scale;
+      const p = [...cell.children].find(item => item.getBoundingClientRect().bottom > limit + 0.5);
+      const range = document.createRange();
+      range.selectNodeContents(cell);
+      if (p) {
+        const top = p.getBoundingClientRect().top, line = parseFloat(p.style.lineHeight) * scale;
+        const lines = Math.floor((limit - top + 0.5) / line);
+        if (lines < 1) {
+          if (p === first) return;
+          range.setEndBefore(p);
+        } else {
+          const cut = lineBreakAt(p, top + lines * line);
+          if (!cut) return;
+          range.setEnd(cut.text, cut.offset);
+        }
+      }
+      before.append(range.cloneContents());
+      if (p) {
+        range.collapse(false); range.setEnd(cell, cell.childNodes.length);
+        after.append(range.cloneContents());
+        if (range.startContainer !== cell) {
+          before.lastElementChild.style.marginBottom = '0';
+          after.firstElementChild.style.marginTop = '0';
+          after.firstElementChild.style.textIndent = '0';
         }
       }
     }
+    if (!head.textContent || !tail.textContent) return;
+    // Confirm the actual height after wrapping and collapsed borders settle.
+    row.replaceWith(head);
+    if (current.body.scrollHeight > current.height + 2) { head.replaceWith(row); return; }
+    return tail;
+  }
+  function paginateTable(element, data) {
+    const rows = [...element.rows], properties = data.rowProperties || [];
+    // With no explicit grid, fixed table layout takes its widths from the
+    // first row. Preserve that grid even when the next page starts mid-table.
+    if (rows.length && !data.columnWidths?.length) {
+      const scale = pageScale(current);
+      const columnWidths = [...rows[0].cells].flatMap(cell =>
+        Array(cell.colSpan).fill(cell.getBoundingClientRect().width / scale / cell.colSpan));
+      data = { ...data, columnWidths, width: element.getBoundingClientRect().width / scale };
+    }
+    let headers = 0;
+    while (headers < rows.length && properties[headers]?.repeatHeader) headers++;
+    if (headers === rows.length || rows.slice(0, headers).some((row, i) =>
+      [...row.cells].some(cell => i + cell.rowSpan > headers))) headers = 0;
+
+    // Keep the measured rows and their original cell styles. A vertical
+    // merge connects all the rows it spans, including overlapping merges.
+    for (let i = headers; i < rows.length; i++) rows[i].remove();
+    let part = element, pageHeaders = headers;
+    for (let i = headers; i < rows.length;) {
+      let end = i + 1;
+      for (let j = i; j < end; j++) {
+        for (const cell of rows[j].cells) end = Math.max(end, Math.min(rows.length, j + cell.rowSpan));
+      }
+      let group = rows.slice(i, end);
+      part.append(...group);
+      while (current.body.scrollHeight > current.height + 2) {
+        const canSplit = group.length === 1 && !properties[i]?.cantSplit && properties[i]?.heightRule !== 'exact';
+        const tail = canSplit && splitTextRow(group[0]);
+        if (tail) group = [tail];
+        else {
+          const firstGroup = part.rows.length === pageHeaders + group.length;
+          if (firstGroup && moveWithHeading(part)) continue;
+          // An indivisible group on an empty page cannot be moved any further.
+          if (firstGroup && !pageHeaders) break;
+          if (firstGroup && part !== element) {
+            // Omit only this page's repeated header to make room for the group.
+            for (const row of [...part.rows].slice(0, pageHeaders)) row.remove();
+            pageHeaders = 0;
+            continue;
+          }
+          for (const row of group) row.remove();
+        }
+        newPage();
+        pageHeaders = headers;
+        part = table(data, headers);
+        current.body.append(part);
+        layoutRows(part); layoutBlock(part);
+        part.append(...group);
+      }
+      i = end;
+    }
+  }
+  function place(element, data) {
+    current.body.append(element);
+    layoutRows(element); layoutBlock(element);
+    if (data.type === 'table' && current.body.scrollHeight > current.height + 2) {
+      paginateTable(element, data);
+      return;
+    }
+    const limit = hasSaved && savedFlow && !current.footer ? current.spec.height - current.spec.marginTop : current.height;
+    if (current.body.children.length > 1 && current.body.scrollHeight > limit + 2) moveWithHeading(element);
     positionFloating(element, current);
   }
   function addParagraph(data) {

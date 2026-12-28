@@ -72,6 +72,40 @@ if(!parameters.has('inspect')&&!source){
     near(width,body.getBoundingClientRect().width,'Percentage table width');
     [...table.rows[2].cells].forEach((cell,index)=>near(cell.getBoundingClientRect().width/width,[.1,.2,.3,.4][index],'Relative grid '+index,.005));
   });
+  const evidence=Array.from({length:8},(_,i)=>`第${i+1}周仓库记录`).join('')+'End';
+  async function pagedTable(repeat=false){
+    const entries=buildWordTableFixtureEntries();
+    const p=(text,line=300,props='')=>`<w:p><w:pPr>${props}<w:spacing w:line="${line}" w:lineRule="exact"/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const cell=(text,props='')=>`<w:tc><w:tcPr>${props}</w:tcPr>${p(text)}</w:tc>`;
+    const row=(cells,props='')=>`<w:tr><w:trPr>${props}</w:trPr>${cells}</w:tr>`;
+    const detail=repeat?[1,2,3,4,5,6].join('</w:t><w:br/><w:t>'):evidence;
+    const rows=row(cell('判断')+cell('证据'),repeat?'<w:tblHeader/>':'')+row(cell('A')+cell('First'))+
+      row(cell('B')+cell(detail,'<w:shd w:fill="DDEEFF"/>'),repeat?'<w:cantSplit/>':'')+
+      (repeat?row(cell('C','<w:vMerge w:val="restart"/>')+cell('上'))+row(cell('','<w:vMerge/>')+cell('下')):row(cell('C')+cell('Last')));
+    // 225px text area. The two paragraphs and first two rows leave room for part of B.
+    const table=`<w:tbl><w:tblGrid><w:gridCol w:w="1350"/><w:gridCol w:w="2700"/></w:tblGrid>${rows}</w:tbl>`;
+    entries['word/document.xml']=entries['word/document.xml'].replace(/<w:tbl>[\s\S]*<\/w:tbl>/,p('前言',900)+p('核心发现',300,'<w:keepNext/>')+table).replace('w:h="16838"','w:h="5775"');
+    await window.wordReport.open(new File([archive(entries)],'pagination.docx'));
+    return [...root.querySelectorAll('.op-word-page-body')].map(body=>body.querySelector('table'));
+  }
+  await check('表格在标题下开始排版，跨页行保留文字、底色和列宽',async()=>{
+    const tables=await pagedTable(),[first,next]=tables;
+    assert(tables.length===2&&first&&next&&first.previousElementSibling?.textContent==='核心发现','Table and heading did not start on the first page.');
+    assert(first.textContent+next.textContent==='判断证据AFirstB'+evidence+'CLast','Table text lost, reordered or repeated.');
+    const a=first.rows[2]?.cells[1],b=next.rows[0].cells[1];
+    assert(a?.textContent&&b.textContent&&a.textContent+b.textContent===evidence,'The wrapped cell did not continue on page two.');
+    const space=first.parentElement.getBoundingClientRect().bottom-first.getBoundingClientRect().bottom;
+    assert(space<parseFloat(getComputedStyle(a.querySelector('p')).lineHeight)+2,'Unused lines remain below the table.');
+    near(rect(a).width,rect(b).width,'Continuation column width');
+    assert([a,b].every(cell=>getComputedStyle(cell).backgroundColor==='rgb(221, 238, 255)'),'Split cell lost shading.');
+    assert(tables.every(table=>rect(table.closest('.op-paper')).height===model.page.height),'Pagination stretched the paper.');
+  });
+  await check('续页重复指定表头，禁止拆分行和纵向合并行保持完整',async()=>{
+    const tables=await pagedTable(true);
+    assert(tables.length===3&&tables.every(table=>table?.rows[0].textContent==='判断证据'),'Expected a repeated header on each page.');
+    assert(tables[0].rows.length===2&&tables[1].rows.length===2&&tables[1].rows[1].textContent==='B1\n2\n3\n4\n5\n6','cantSplit row was divided.');
+    assert(tables[2].rows[1].cells[0].rowSpan===2&&tables[2].textContent==='判断证据C上下','Vertical merge was divided.');
+  });
   await check('浮图使用页边距/页面及单元格/段落锚点，图片高度和run字号不撑大行高',async()=>{
     await window.wordReport.open(anchorFile());
     const paper=root.querySelector('.op-paper'),images=[...paper.querySelectorAll('img')],table=paper.querySelector('table'),cell=table.rows[0].cells[0],paragraph=cell.querySelector('.op-word-paragraph'),page=paper.getBoundingClientRect(),body=paper.querySelector('.op-word-page-body').getBoundingClientRect();

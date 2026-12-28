@@ -122,6 +122,18 @@ if(new URLSearchParams(location.search).has('inspect')){
     {type:'paragraph',lineHeight:40,keepNext:true,runs:[{text:'Keep heading'}]},
     {type:'paragraph',lineHeight:40,runs:[{text:'Following body'}]}
   ],async root=>{const pages=[...root.querySelectorAll('.op-paper')];assert(pages.length===2,'自动分页结果异常');assert(!pages[0].textContent.includes('Keep heading'),'标题被留在第一页末尾');assert(pages[1].textContent.includes('Keep heading')&&pages[1].textContent.includes('Following body'),'标题与正文没有一起移动');}));
+  await check('整行需要独占一页时仅该页省略重复表头，并沿用首行指定的列宽',async()=>{
+    const cell=(text,width)=>({width,blocks:[{type:'paragraph',lineHeight:20,runs:[{text}]}]});
+    const rows=[[cell('标题',80),cell('内容',280)],...['A','B','C'].map(text=>[cell(text),cell('记录')])];
+    await withWordModel([{type:'table',rows,rowProperties:[{repeatHeader:true},{},{height:130,heightRule:'exact'},{}]}],root=>{
+      const tables=[...root.querySelectorAll('.op-word-page-body>table')];
+      assert(tables.map(table=>table.textContent).join(',')==='标题内容A记录,B记录,标题内容C记录','重复表头挤占正文或丢失');
+      for(const table of tables){
+        near(table.rows[0].cells[0].getBoundingClientRect().width,80,'首列宽度改变');
+        assert(table.parentElement.scrollHeight<=162,'表格侵入下边距');
+      }
+    });
+  });
   await check('内容进入底部页边距时不把原始纸张高度额外撑大',()=>withWordModel([
     {type:'paragraph',lineHeight:180,runs:[{text:'Tall inline line'}]}
   ],async root=>{const paper=root.querySelector('.op-paper');near(paper.getBoundingClientRect().height,200,'物理纸高被padding撑大',0.2);assert(!paper.dataset.overflow,'整张纸内的内容被误报为超页');}));

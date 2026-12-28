@@ -70,6 +70,8 @@ export function parseWordTable(node, { blocks, sectionIndex = 0, warnings = [] }
   let active = new Map();
   for (const row of children(node, 'tr')) {
     const rowProperties = first(row, 'trPr'), height = first(rowProperties, 'trHeight'), settings = {};
+    if (onOff(first(rowProperties, 'tblHeader'))) settings.repeatHeader = true;
+    if (onOff(first(rowProperties, 'cantSplit'))) settings.cantSplit = true;
     if (height) {
       const value = numberAttr(height, 'val');
       if (value < 0) throw new Error('Word 表格行高无效。');
