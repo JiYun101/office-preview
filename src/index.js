@@ -3,6 +3,8 @@ import { renderModel } from './render.js';
 import { capabilities } from './parse.js';
 export { capabilities, parseDocument } from './parse.js';
 
+const clampZoom = value => Math.max(0.2, Math.min(3, value));
+
 export class OfficePreview extends EventTarget {
   constructor(container, options = {}) {
     super();
@@ -16,9 +18,11 @@ export class OfficePreview extends EventTarget {
     this.shell.setAttribute('role', 'region'); this.shell.setAttribute('aria-label', '文件预览');
     const zoomControls = this.el('div', 'op-zoom-controls');
     zoomControls.setAttribute('role', 'group'); zoomControls.setAttribute('aria-label', '文档缩放');
-    this.scaleLabel = this.el('span', 'op-scale', '100%');
+    this.scaleLabel = this.el('button', 'op-scale', '100%');
+    this.scaleInput = this.el('input', 'op-scale-input');
+    this._bindScaleControl();
     const control = (label, action, title = label) => { const b = this.el('button', '', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title); b.onclick = action; return b; };
-    zoomControls.append(control('−', () => this.setZoom(this.zoom - 0.1), '缩小'), this.scaleLabel, control('+', () => this.setZoom(this.zoom + 0.1), '放大'), control('↔', () => this.fit(), '适合宽度'));
+    zoomControls.append(control('−', () => this.setZoom(this.zoom - 0.1), '缩小'), this.scaleLabel, this.scaleInput, control('+', () => this.setZoom(this.zoom + 0.1), '放大'), control('↔', () => this.fit(), '适合宽度'));
     this.auxiliary = this.el('div', 'op-auxiliary');
     this.viewport = this.el('div', 'op-viewport');
     this.viewport.tabIndex = 0; this.viewport.setAttribute('aria-label', '文件内容');
@@ -37,7 +41,80 @@ export class OfficePreview extends EventTarget {
   }
   el(tag, className, text) { const element = document.createElement(tag); element.className = className; if (text !== undefined) element.textContent = text; return element; }
   message(title, detail, error = false) { const box = this.el('div', error ? 'op-error' : 'op-empty'); box.append(this.el('strong', '', title), this.el('span', '', detail)); this.content.replaceChildren(box); }
-  setZoom(value) { this._autoFit = false; this.zoom = Math.max(0.2, Math.min(3, Number(value) || 1)); this.content.style.setProperty('--op-scale', String(this.zoom)); this.scaleLabel.textContent = `${Math.round(this.zoom * 100)}%`; }
+  _bindScaleControl() {
+    const label = this.scaleLabel, input = this.scaleInput;
+    label.type = 'button';
+    label.title = '左右拖动缩放，单击输入百分比（20%–300%）';
+    input.hidden = true;
+    input.inputMode = 'numeric';
+    input.setAttribute('aria-label', '缩放百分比（20 至 300）');
+    const applyPercent = percent => {
+      const zoom = clampZoom(percent / 100);
+      if (zoom !== this.zoom) this.setZoom(zoom);
+    };
+
+    let drag = null, dragged = false;
+    label.onpointerdown = event => {
+      if (drag || event.button !== 0 || !event.isPrimary) return;
+      label.setPointerCapture(event.pointerId);
+      drag = { id: event.pointerId, x: event.clientX, percent: Math.round(this.zoom * 100) };
+      dragged = false;
+    };
+    const updateDrag = event => {
+      if (event.pointerId !== drag?.id) return;
+      const distance = event.clientX - drag.x;
+      if (!dragged && Math.abs(distance) < 4) return;
+      dragged = true;
+      applyPercent(drag.percent + Math.round(distance / 2));
+    };
+    label.onpointermove = updateDrag;
+    label.onpointerup = event => {
+      if (event.pointerId !== drag?.id) return;
+      updateDrag(event);
+      drag = null;
+    };
+    label.onpointercancel = label.onlostpointercapture = event => {
+      if (event.pointerId === drag?.id) drag = null;
+    };
+    const edit = () => {
+      label.hidden = true;
+      input.hidden = false;
+      input.value = String(Math.round(this.zoom * 100));
+      input.focus({ preventScroll: true });
+      input.select();
+    };
+    // A captured drag can end with a click. Keyboard clicks have detail 0.
+    label.onclick = event => { if (!dragged || !event.detail) edit(); };
+    // A browser may suppress the next click after a fast swipe.
+    label.addEventListener('touchend', event => {
+      event.preventDefault();
+      if (!dragged && !event.touches.length) edit();
+    });
+    input.onblur = () => {
+      if (input.hidden) return;
+      input.hidden = true;
+      label.hidden = false;
+      const match = /^(\d+)\s*[%％]?$/.exec(input.value.trim());
+      // An unchanged rounded percentage must preserve the exact fit and auto-resize.
+      if (match && Number(match[1]) !== Math.round(this.zoom * 100)) applyPercent(Number(match[1]));
+    };
+    input.onkeydown = event => {
+      if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === 'Escape') input.value = '';
+      input.blur();
+      label.focus({ preventScroll: true });
+    };
+  }
+  setZoom(value) {
+    this._autoFit = false;
+    this.zoom = clampZoom(Number(value) || 1);
+    this.content.style.setProperty('--op-scale', String(this.zoom));
+    this.scaleInput.hidden = true;
+    this.scaleLabel.hidden = false;
+    this.scaleLabel.textContent = `${Math.round(this.zoom * 100)}%`;
+  }
   fit() {
     const width = this.rendered?.fitWidth;
     const available = this.viewport.clientWidth;

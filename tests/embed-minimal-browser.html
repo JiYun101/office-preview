@@ -51,6 +51,64 @@ await check('iframe ready / loaded 协议保持，组件仅保留缩放', () => 
   const before = parseInt(root.querySelector('.op-scale').textContent, 10); bigger.click();
   assert(parseInt(root.querySelector('.op-scale').textContent, 10) > before, '放大没有改变实际缩放值');
   smaller.click(); assert(parseInt(root.querySelector('.op-scale').textContent, 10) === before, '缩小不能恢复原缩放值');
+  frame.contentWindow.officePreview.fit();
+  const scale = () => root.querySelector('.op-content').style.getPropertyValue('--op-scale');
+  const fitted = scale();
+  root.querySelector('.op-scale').click(); root.activeElement.blur();
+  assert(scale() === fitted, '未改动的输入把适合宽度的精确值取整了');
+  frame.style.width = '620px';
+  await wait(() => scale() !== fitted);
+}));
+
+await check('单击缩放比例可输入百分比，回车或失焦确认，Esc 和无效输入保留原值', () => embedded(async (frame, root) => {
+  await open(frame, 'csv');
+  const label = root.querySelector('.op-scale'), content = root.querySelector('.op-content');
+  const edit = (value, key) => {
+    label.click();
+    const input = root.activeElement;
+    assert(input?.tagName === 'INPUT' && input.selectionStart === 0 && input.selectionEnd === input.value.length, '单击后没有选中当前比例');
+    input.value = value;
+    if (key) input.dispatchEvent(new KeyboardEvent('keydown', { key }));
+    else input.blur();
+    assert(visible(label) && !visible(input), '未退出编辑');
+  };
+  edit('125', 'Enter');
+  assert(label.textContent === '125%' && content.style.getPropertyValue('--op-scale') === '1.25', '输入没有应用到预览内容');
+  edit('90%');
+  assert(label.textContent === '90%', '失焦未接受带百分号的输入');
+  edit('160', 'Escape'); edit(''); edit('45x');
+  assert(label.textContent === '90%', '取消或无效输入改变了缩放');
+  edit('0'); assert(label.textContent === '20%', '没有限制缩放下限');
+  edit('350'); assert(label.textContent === '300%', '没有限制缩放上限');
+  label.click(); root.activeElement.value = '150';
+  frame.contentWindow.officePreview.setZoom(1.1);
+  assert(visible(label) && label.textContent === '110%', '宿主更新被未提交的输入覆盖');
+}));
+
+await check('按住百分比左右拖动时实时缩放，松手不进入编辑', () => embedded(async (frame, root) => {
+  await open(frame, 'csv');
+  const label = root.querySelector('.op-scale'), content = root.querySelector('.op-content');
+  // Synthetic pointer events do not create a native pointer to capture.
+  label.setPointerCapture = () => {};
+  const send = (type, clientX) => label.dispatchEvent(new PointerEvent(type, { pointerId: 1, isPrimary: true, clientX }));
+  send('pointerdown', 200); send('pointermove', 201);
+  assert(label.textContent === '100%', '轻微移动被当成拖动');
+  send('pointermove', 240);
+  assert(parseFloat(content.style.getPropertyValue('--op-scale')) > 1, '向右拖动时未实时放大');
+  send('pointermove', 160);
+  assert(parseFloat(content.style.getPropertyValue('--op-scale')) < 1, '向左拖动时未实时缩小');
+  send('pointerup', 160);
+  label.dispatchEvent(new MouseEvent('click', { detail: 1 }));
+  const result = label.textContent;
+  send('pointermove', 240);
+  assert(visible(label) && label.textContent === result, '拖动结束后误触编辑或仍在缩放');
+  send('pointerdown', 200); send('pointercancel', 200); send('pointermove', 240);
+  assert(label.textContent === result, '取消后仍在缩放');
+  send('pointerdown', 200); send('pointermove', 0); send('pointerup', 0);
+  assert(label.textContent === '20%', '向左拖动过多时没有停在缩放下限');
+  send('pointerdown', 200); send('pointerup', 200);
+  label.dispatchEvent(new MouseEvent('click', { detail: 1 }));
+  assert(root.activeElement?.tagName === 'INPUT', '拖动后单击无法输入');
 }));
 
 await check('PPT 全部页面保留滚动槽，滚到底后末页按原模型显示', () => embedded(async (frame, root) => {
