@@ -72,15 +72,22 @@ async function withRenderedSheet(model,action){
 
 function dragDivider(root,header,offset,delta,end='pointerup'){
   const spacer=root.querySelector('.op-sheet-spacer'),rect=header.getBoundingClientRect();
-  const x=offset<0?rect.right+offset:rect.left+offset;
+  const row=header.scope==='row',target=row?header.querySelector('span'):header;
+  const [leading,trailing]=row?[rect.top,rect.bottom]:[rect.left,rect.right];
+  const start=(offset<0?trailing:leading)+offset;
   // Synthetic events have no native pointer. Deliver captured moves to the spacer.
   spacer.setPointerCapture=()=>{};
-  const send=(target,type,clientX)=>target.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerId:1,isPrimary:true,clientX}));
-  send(header,'pointerdown',x);
-  send(spacer,'pointermove',x+delta/2);
-  send(spacer,'pointermove',x+delta);
-  assert(spacer.classList.contains('op-resizing'),'没有显示列宽参考线');
-  send(spacer,end,x+delta);
+  const send=(element,type,position)=>element.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerId:1,isPrimary:true,[row?'clientY':'clientX']:position}));
+  send(target,'pointermove',start);
+  assert(getComputedStyle(target).cursor===(row?'row-resize':'col-resize'),'分界线没有显示对应的拖动光标');
+  send(target,'pointerdown',start);
+  send(spacer,'pointermove',start+delta/2);
+  send(spacer,'pointermove',start+delta);
+  assert(spacer.classList.contains('op-resizing'),'没有显示拖动参考线');
+  const guide=getComputedStyle(spacer,'::after');
+  const horizontal=parseFloat(guide.width)>parseFloat(guide.height);
+  assert(horizontal===row,'参考线方向错误');
+  send(spacer,end,start+delta);
   assert(!spacer.classList.contains('op-resizing'),'拖动结束后仍显示参考线');
 }
 
@@ -108,7 +115,7 @@ await check('数据区外的饼图随列宽移动，滚动及切换工作表后�
   });
 });
 
-await check('双锚点柱状图与列宽同步，正负数分布在零线两侧',async()=>{
+await check('双锚点柱状图与行高列宽同步，正负数分布在零线两侧',async()=>{
   const chart={type:'column',title:'门店差额',anchor:{from:{col:0,row:1},to:{col:5,row:13}},
     categories:['甲','乙','丙'],series:[{name:'差额',values:[20,null,-10],color:'#15803D',showValue:true}]};
   const sheet={name:'明细',rows:[[{value:'门店'}]],defaultColumnWidth:100,defaultRowHeight:24,showGridLines:false,charts:[chart]};
@@ -121,6 +128,8 @@ await check('双锚点柱状图与列宽同步，正负数分布在零线两侧'
     assert(getComputedStyle(root.querySelector('td')).borderRightColor==='rgba(0, 0, 0, 0)','文件已关闭网格线');
     dragDivider(root,root.querySelector('thead th[scope=col]'),-2,50);
     assert(plot().getBoundingClientRect().width===550,'双锚点图表未跟随调整后的列宽');
+    dragDivider(root,root.querySelector('tbody tr:nth-child(2) th'),-2,18);
+    assert(plot().getBoundingClientRect().height===306,'双锚点图表未跟随调整后的行高');
   });
 });
 
@@ -153,6 +162,37 @@ await check('横向滚动后调窄指定列，取消拖动不改变列宽，滚�
     viewport.scrollLeft=0;await wait(()=>!header());
     viewport.scrollLeft=24*105;await wait(header);
     assert(header().getBoundingClientRect().width===70&&header().nextElementSibling.getBoundingClientRect().width===105,'滚动后列宽丢失或改错列');
+  });
+});
+
+await check('缩放后从下方行号调整上一行高度，跳过隐藏行并同步合并格，切表后保留调整',async()=>{
+  const sheet={name:'第一页',rows:[[{value:'合并'},{value:1}],[],[,{value:3}]],rowHeights:[20,25,32],hiddenRows:[,true],merges:[{startRow:0,startCol:0,endRow:2,endCol:0}]};
+  await withRenderedSheet({kind:'spreadsheet',format:'xlsx',sheets:[sheet,{...sheet,name:'第二页'}]},async root=>{
+    root.querySelector('.op-content').style.setProperty('--op-scale','1.5');
+    const height=address=>root.querySelector(`[data-address="${address}"]`).getBoundingClientRect().height;
+    root.querySelector('[data-address="B3"]').click();
+    dragDivider(root,root.querySelector('tbody tr:last-child th'),2,30);
+    assert(height('B1')===60&&height('B3')===48&&height('A1')===108,'缩放、隐藏行或合并格高度错误');
+    assert(root.querySelector('.op-selected')?.dataset.address==='B3','调整行高后丢失选中状态');
+    const tabs=root.querySelectorAll('[role=tab]');
+    tabs[1].click();assert(height('B1')===30&&sheet.rowHeights[0]===20,'修改了其他工作表或原始行高');
+    tabs[0].click();assert(height('B1')===60,'返回工作表后丢失行高');
+  });
+});
+
+await check('纵向滚动后调低指定行，取消拖动不改变行高，滚动往返后仍保留调整',async()=>{
+  const rows=Array.from({length:100},(_,value)=>[{value}]);
+  await withRenderedSheet({kind:'spreadsheet',format:'csv',sheets:[{name:'数据',rows}]},async(root,viewport)=>{
+    const header=()=>root.querySelector('tr[data-row="59"] th');
+    viewport.scrollTop=56*31;await wait(header);
+    const original=viewport.scrollHeight;
+    dragDivider(root,header(),-2,50,'pointercancel');
+    assert(header().getBoundingClientRect().height===31,'取消拖动后行高改变');
+    dragDivider(root,header(),-2,-11);
+    assert(viewport.scrollHeight===original-11,'纵向滚动范围没有更新');
+    viewport.scrollTop=0;await wait(()=>!header());
+    viewport.scrollTop=56*31;await wait(header);
+    assert(header().getBoundingClientRect().height===20&&root.querySelector('tr[data-row="60"] th').getBoundingClientRect().height===31,'滚动后行高丢失或改错行');
   });
 });
 

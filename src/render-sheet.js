@@ -42,7 +42,7 @@ function layoutAxis(count, hidden, sizeAt) {
 export function renderSheet(model, viewport, content, auxiliary, options = {}) {
   const { runStyle, fontStack } = options;
   if (typeof runStyle !== 'function' || typeof fontStack !== 'function') throw new TypeError('Sheet rendering requires the shared font/style helpers.');
-  const ROW_HEADER = 45, COLUMN_HEADER = 31, MAX_COLUMN_WIDTH = 2000;
+  const ROW_HEADER = 45, COLUMN_HEADER = 31, MAX_CELL_SIZE = 2000;
   const currentScale = () => parseFloat(getComputedStyle(content).zoom) || 1;
   const sheets = model.sheets?.length ? model.sheets : [{ name: '数据', rows: [] }];
   const formatted = model.format === 'xls';
@@ -81,7 +81,7 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
     const columnAxis = layoutAxis(colCount, sheet.hiddenColumns, col => {
       const units = sheet.columnWidthUnits?.[col] ?? sheet.defaultColumnWidthUnits;
       const size = units !== undefined && sheet.defaultFont ? units / 256 * digit + 5 : sheet.columnWidths?.[col] ?? sheet.defaultColumnWidth ?? 105;
-      return Math.max(1, Math.min(MAX_COLUMN_WIDTH, size));
+      return Math.max(1, Math.min(MAX_CELL_SIZE, size));
     });
     const rowAxis = layoutAxis(rowCount, sheet.hiddenRows, row => {
       let height = sheet.rowHeights?.[row] ?? sheet.defaultRowHeight ?? (formatted ? 20 : 31);
@@ -131,41 +131,68 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
   function border(element, side, value) {
     if (value?.width > 0) element.style[`border${side[0].toUpperCase()}${side.slice(1)}`] = `${value.width}px ${value.style || 'solid'} ${value.color || '#000'}`;
   }
-  function dividerAt(event, startCol) {
-    const th = event.target.closest('th[scope="col"]');
-    if (!th) return -1;
-    const rect = th.getBoundingClientRect();
-    const fromLeft = event.clientX - rect.left, fromRight = rect.right - event.clientX;
-    if (Math.min(fromLeft, fromRight) > (event.pointerType === 'touch' ? 10 : 5)) return -1;
-    const col = startCol + th.cellIndex - 1;
-    return fromLeft < fromRight ? col - 1 : col;
+  function pointerPosition(event, isRow) {
+    return isRow ? event.clientY + viewport.scrollTop : event.clientX + viewport.scrollLeft;
+  }
+  function bindResize(section, offsets, startIndex) {
+    const isRow = section.tagName === 'TBODY';
+    const cursor = isRow ? 'row-resize' : 'col-resize';
+    function dividerAt(event) {
+      const th = event.target.closest('th[scope]');
+      if (!th) return -1;
+      const rect = th.getBoundingClientRect();
+      const before = isRow ? event.clientY - rect.top : event.clientX - rect.left;
+      const after = isRow ? rect.bottom - event.clientY : rect.right - event.clientX;
+      if (Math.min(before, after) > (event.pointerType === 'touch' ? 10 : 5)) return -1;
+      // Use the visible index so hidden rows and columns do not count.
+      const index = startIndex + (isRow ? th.parentElement.sectionRowIndex : th.cellIndex - 1);
+      return before < after ? index - 1 : index;
+    }
+    section.onpointermove = event => { section.style.cursor = dividerAt(event) >= 0 ? cursor : ''; };
+    section.onpointerdown = event => {
+      if (drag || event.button !== 0 || !event.isPrimary) return;
+      const index = dividerAt(event);
+      if (index < 0) return;
+      event.preventDefault();
+      spacer.setPointerCapture(event.pointerId);
+      drag = {
+        id: event.pointerId, isRow, offsets, index, scale: currentScale(),
+        start: pointerPosition(event, isRow), size: offsets[index + 1] - offsets[index],
+      };
+      spacer.classList.add('op-resizing');
+      if (isRow) spacer.classList.add('op-resizing-row');
+      moveDivider(event);
+    };
   }
   function cancelResize() {
     if (!drag) return;
     if (spacer.hasPointerCapture(drag.id)) spacer.releasePointerCapture(drag.id);
     drag = null;
-    spacer.classList.remove('op-resizing');
+    spacer.classList.remove('op-resizing', 'op-resizing-row');
     spacer.style.removeProperty('--op-divider');
   }
   // The virtual table can be replaced while scrolling. Capture on its stable
   // parent and move only the guide until the user releases the pointer.
   function moveDivider(event) {
-    const { columns, col, scale, startX, width } = drag;
-    const distance = (event.clientX + viewport.scrollLeft - startX) / scale;
-    const minWidth = Math.min(24, width); // Don't widen an already narrow column on press.
-    const nextWidth = Math.min(MAX_COLUMN_WIDTH, Math.max(minWidth, width + distance));
-    spacer.style.setProperty('--op-divider', `${ROW_HEADER + columns[col] + nextWidth}px`);
-    return nextWidth - width;
+    const { isRow, offsets, index, scale, start, size } = drag;
+    const distance = (pointerPosition(event, isRow) - start) / scale;
+    // A press alone must preserve even a tiny row or an unusually tall multiline cell.
+    const minimum = Math.min(isRow ? 12 : 24, size);
+    const maximum = Math.max(MAX_CELL_SIZE, size);
+    const nextSize = Math.min(maximum, Math.max(minimum, size + distance));
+    const header = isRow ? COLUMN_HEADER : ROW_HEADER;
+    spacer.style.setProperty('--op-divider', `${header + offsets[index] + nextSize}px`);
+    return nextSize - size;
   }
   spacer.onpointermove = event => { if (event.pointerId === drag?.id) moveDivider(event); };
   spacer.onpointercancel = spacer.onlostpointercapture = event => { if (event.pointerId === drag?.id) cancelResize(); };
   spacer.onpointerup = event => {
     if (event.pointerId !== drag?.id) return;
     const delta = moveDivider(event);
-    const { columns, col } = drag;
+    const { offsets, index } = drag;
     cancelResize();
     if (!delta) return;
-    for (let i = col + 1; i < columns.length; i++) columns[i] += delta;
+    for (let i = index + 1; i < offsets.length; i++) offsets[i] += delta;
     windowKey = '';
     draw();
   };
@@ -173,7 +200,7 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
     if (disposed) return;
     const layout = layoutFor(selected);
     const { sheet, rowAxis, columnAxis } = layout;
-    // Only sheet changes and column resizing invalidate the drawing anchors.
+    // Sheet changes and row/column resizing invalidate the drawing anchors.
     const chartNodes = windowKey ? null : positionCharts(layout);
     const { indices: rowIndices, offsets: rows, positions: rowPositions } = rowAxis;
     const { indices: colIndices, offsets: columns, positions: colPositions } = columnAxis;
@@ -200,20 +227,7 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
     const thead = node('thead'), head = node('tr'); head.style.height = `${COLUMN_HEADER}px`;
     const corner = node('th'); corner.style.width = `${ROW_HEADER}px`; head.append(corner);
     for (let col = startCol; col < endCol; col++) { const th = node('th', '', columnName(colIndices[col])); th.scope = 'col'; th.style.whiteSpace = 'nowrap'; th.style.overflow = 'hidden'; head.append(th); }
-    thead.onpointermove = event => { thead.style.cursor = dividerAt(event, startCol) >= 0 ? 'col-resize' : ''; };
-    thead.onpointerdown = event => {
-      if (drag || event.button !== 0 || !event.isPrimary) return;
-      const col = dividerAt(event, startCol);
-      if (col < 0) return;
-      event.preventDefault();
-      spacer.setPointerCapture(event.pointerId);
-      drag = {
-        id: event.pointerId, col, columns, scale: currentScale(),
-        startX: event.clientX + viewport.scrollLeft, width: columns[col + 1] - columns[col],
-      };
-      spacer.classList.add('op-resizing');
-      moveDivider(event);
-    };
+    bindResize(thead, columns, startCol);
     thead.append(head); table.append(thead);
     const merged = new Map();
     for (const range of sheet.merges || []) {
@@ -229,6 +243,7 @@ export function renderSheet(model, viewport, content, auxiliary, options = {}) {
       }
     }
     const tbody = node('tbody');
+    bindResize(tbody, rows, startRow);
     for (let row = startRow; row < endRow; row++) {
       const tr = node('tr'); tr.style.height = `${rows[row + 1] - rows[row]}px`; tr.dataset.row = String(rowIndices[row]);
       const th = node('th'), number = node('span', '', rowIndices[row] + 1); th.scope = 'row'; th.style.top = 'auto'; th.style.position = 'sticky';
